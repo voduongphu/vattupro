@@ -376,6 +376,7 @@ export function applyExcelPasteToInboundItems(
 export type OutboundPasteField =
   | 'materialCode'
   | 'materialName'
+  | 'packageNo'
   | 'batchCode'
   | 'drawingNo'
   | 'quantity'
@@ -386,6 +387,7 @@ export type OutboundPasteField =
 export const OUTBOUND_PASTE_COLUMN_ORDER: readonly OutboundPasteField[] = [
   'materialCode',
   'materialName',
+  'packageNo',
   'batchCode',
   'drawingNo',
   'quantity',
@@ -445,7 +447,7 @@ function applyStockMetadataToOutboundRow(
   if (isBlankOrNA(row.shipment) && !isBlankOrNA(st.shipment)) {
     row.shipment = st.shipment;
   }
-  if (isBlankOrNA(row.packageNo) && !isBlankOrNA(st.packageNo)) {
+  if (!explicitFields.has('packageNo') && isBlankOrNA(row.packageNo) && !isBlankOrNA(st.packageNo)) {
     row.packageNo = st.packageNo;
   }
   if (!(row.packageName || '').trim() && st.packageName) {
@@ -495,7 +497,7 @@ function applyCatalogMetadataToOutboundRow(
     row.unit = found.unit;
   }
 
-  if (isBlankOrNA(row.packageNo) && !isBlankOrNA(found.packageNo)) {
+  if (!explicitFields.has('packageNo') && isBlankOrNA(row.packageNo) && !isBlankOrNA(found.packageNo)) {
     row.packageNo = found.packageNo!;
   }
 

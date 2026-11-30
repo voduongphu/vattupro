@@ -343,8 +343,8 @@ describe('outboundExcelPaste', () => {
 
   it('supports multi-column outbound paste where explicit pasted values override defaults', () => {
     const raw =
-      'VT-001\tỐng thép cắt ngắn\tLOT-CUSTOM\tDWG-OUT-99\t4\tCây\t420.5\tXuất tổ lắp ống\r\n' +
-      'VT-002\t\t\t\t5\t\t\tXuất dự phòng\r\n';
+      'VT-001\tỐng thép cắt ngắn\tPKG-CUSTOM-01\tLOT-CUSTOM\tDWG-OUT-99\t4\tCây\t420.5\tXuất tổ lắp ống\r\n' +
+      'VT-002\t\t\t\t\t5\t\t\tXuất dự phòng\r\n';
     const grid = parseExcelClipboardGrid(raw);
     const result = applyExcelPasteToOutboundItems({
       existingItems: [],
@@ -360,13 +360,14 @@ describe('outboundExcelPaste', () => {
 
     assert.equal(result.items.length, 2);
     assert.equal(result.items[0].materialName, 'Ống thép cắt ngắn');
+    assert.equal(result.items[0].packageNo, 'PKG-CUSTOM-01');
     assert.equal(result.items[0].batchCode, 'LOT-CUSTOM');
     assert.equal(result.items[0].drawingNo, 'DWG-OUT-99');
     assert.equal(result.items[0].quantity, 4);
     assert.equal(result.items[0].weightKg, 420.5);
     assert.equal(result.items[0].note, 'Xuất tổ lắp ống');
 
-    // Row 1: blank name/drawing/unit/weight auto-filled from catalog (5 * 18kg = 90kg);
+    // Row 1: blank name/packageNo/drawing/unit/weight auto-filled from catalog (5 * 18kg = 90kg);
     // blank batchCode must remain empty and never copy packageNo
     assert.equal(result.items[1].materialName, 'Mặt bích hàn cổ 8 inch 150#');
     assert.equal(result.items[1].batchCode, '');

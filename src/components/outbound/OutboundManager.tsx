@@ -664,6 +664,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
     const initialItems: OutboundItemDetail[] = (rcp.items || []).map((it, idx) => ({
       ...it,
       id: it.id || `out-edit-${Date.now()}-${idx}`,
+      packageNo: it.packageNo && it.packageNo !== 'N/A' ? it.packageNo : '',
       batchCode: it.batchCode && it.batchCode !== 'N/A' ? it.batchCode : '',
       drawingNo: it.drawingNo && it.drawingNo !== 'N/A' ? it.drawingNo : '',
       note: it.note ?? it.purpose ?? ''
@@ -1191,6 +1192,9 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
           if (stockByName) {
             copy[idx].materialCode = stockByName.materialCode;
             if (!copy[idx].unit.trim() && stockByName.unit) copy[idx].unit = stockByName.unit;
+            if ((!copy[idx].packageNo || copy[idx].packageNo === 'N/A') && stockByName.packageNo && stockByName.packageNo !== 'N/A') {
+              copy[idx].packageNo = stockByName.packageNo;
+            }
             if ((!copy[idx].drawingNo || copy[idx].drawingNo === 'N/A') && stockByName.drawingNo) {
               copy[idx].drawingNo = stockByName.drawingNo;
             }
@@ -1199,6 +1203,9 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
           } else if (catByName) {
             copy[idx].materialCode = catByName.code;
             if (!copy[idx].unit.trim() && catByName.unit) copy[idx].unit = catByName.unit;
+            if ((!copy[idx].packageNo || copy[idx].packageNo === 'N/A') && catByName.packageNo && catByName.packageNo !== 'N/A') {
+              copy[idx].packageNo = catByName.packageNo;
+            }
             if ((!copy[idx].drawingNo || copy[idx].drawingNo === 'N/A') && catByName.drawingNo) {
               copy[idx].drawingNo = catByName.drawingNo;
             }
@@ -3267,13 +3274,14 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                 )}
 
                 <div className="border border-slate-200 rounded-xl overflow-x-auto">
-                  <table className="w-full text-left text-xs min-w-[1360px]">
+                  <table className="w-full text-left text-xs min-w-[1520px]">
                     <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
                       <tr>
                         <th className="p-2 w-11 text-center">STT</th>
                         <th className="p-2 min-w-[220px]">Mã vật tư</th>
                         <th className="p-2 min-w-[300px]">Tên vật tư (*)</th>
-                        <th className="p-2 min-w-[190px]">Mã lô</th>
+                        <th className="p-2 min-w-[170px]">Số kiện (Package No.)</th>
+                        <th className="p-2 min-w-[165px]">Mã lô</th>
                         <th className="p-2 min-w-[160px]">Bản vẽ</th>
                         <th className="p-2 min-w-[130px] text-right">Số lượng (cây/tấm)</th>
                         <th className="p-2 min-w-[90px] text-center">ĐVT</th>
@@ -3287,14 +3295,14 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                     <tbody className="divide-y divide-slate-100">
                       {formItems.length === 0 ? (
                         <tr>
-                          <td colSpan={10} className="p-8 text-center text-slate-400">
+                          <td colSpan={11} className="p-8 text-center text-slate-400">
                             Chưa có vật tư xuất. Bấm <strong>"Chọn Từ Tồn Kho Hiện Tại"</strong> hoặc{' '}
                             <strong>"Thêm Dòng Thủ Công"</strong> để lập phiếu xuất kho.
                           </td>
                         </tr>
                       ) : visibleFormItems.length === 0 ? (
                         <tr>
-                          <td colSpan={10} className="p-6 text-center text-slate-400">
+                          <td colSpan={11} className="p-6 text-center text-slate-400">
                             Không có dòng vật tư nào khớp từ khóa lọc.
                           </td>
                         </tr>
@@ -3356,6 +3364,18 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                             <td className="p-2">
                               <input
                                 type="text"
+                                value={item.packageNo && item.packageNo !== 'N/A' ? item.packageNo : ''}
+                                onChange={(e) =>
+                                  updateItemRow(realIdx, 'packageNo', e.target.value)
+                                }
+                                onPaste={(e) => handleItemCellPaste(e, realIdx, 'packageNo')}
+                                placeholder="PKG-01/15..."
+                                className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-mono outline-none text-xs focus:border-blue-500"
+                              />
+                            </td>
+                            <td className="p-2">
+                              <input
+                                type="text"
                                 value={item.batchCode ?? ''}
                                 onChange={(e) =>
                                   updateItemRow(realIdx, 'batchCode', e.target.value)
@@ -3364,11 +3384,6 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                                 placeholder="76C-061.35"
                                 className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-mono outline-none text-xs"
                               />
-                              {item.packageNo && item.packageNo !== 'N/A' && item.batchCode !== item.packageNo && (
-                                <span className="text-[10px] text-slate-400 font-mono block mt-0.5 truncate">
-                                  <span>Kiện:</span> <span data-user-content="true">{item.packageNo}</span>
-                                </span>
-                              )}
                             </td>
                             <td className="p-2">
                               <input
