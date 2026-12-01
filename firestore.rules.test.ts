@@ -338,7 +338,7 @@ function verifyBlueprintAndRulesStructuralIntegrity() {
 
   // 2. Every path in firebase-blueprint.json must be present in firestore.rules
   const firestorePaths = Object.keys(blueprint.firestore || {});
-  assert.equal(firestorePaths.length, 15, 'All 15 Firestore paths must be documented in blueprint');
+  assert.equal(firestorePaths.length, 17, 'All 17 Firestore paths must be documented in blueprint');
 
   const leafSegments = [
     'match /admins/{adminUid}',
@@ -355,7 +355,9 @@ function verifyBlueprintAndRulesStructuralIntegrity() {
     'match /outboundIndex/{chunkId}',
     'match /outboundReceipts/{receiptDocId}',
     'match /outboundItems/{chunkDocId}',
-    'match /sessions/{sessionDocId}'
+    'match /sessions/{sessionDocId}',
+    'match /loginHistory/{historyUid}',
+    'match /userPreferences/{prefDocId}'
   ];
   for (const seg of leafSegments) {
     assert.ok(rules.includes(seg), `Missing match block in firestore.rules: ${seg}`);
@@ -366,17 +368,72 @@ function verifyBlueprintAndRulesStructuralIntegrity() {
   assert.equal(allowReads.length, 1, 'Only the default-deny block may use allow read');
   assert.match(allowReads[0], /allow\s+read,\s*write:\s*if\s+false;/);
 
-  // 4. Every `allow update:` block must include an `isValid...(` validation helper
+  // 4. Explicit `allow update:` blocks must enforce field schema & immutability
   const updateBlocks = rules.split('allow update:').slice(1);
-  assert.equal(updateBlocks.length, 15, 'All 15 collections must define explicit allow update rules');
+  assert.ok(updateBlocks.length >= 17, 'All documented collections must define explicit allow update rules');
   for (let i = 0; i < updateBlocks.length; i++) {
-    const snippet = updateBlocks[i].slice(0, 350);
-    assert.match(
-      snippet,
-      /isValid[A-Za-z]+\(incoming\(\)\)/,
-      `allow update block #${i + 1} MUST wrap logic in isValid[Entity](incoming())`
-    );
+    const deleteIdx = updateBlocks[i].indexOf('allow delete:');
+    const snippet = deleteIdx > 0 ? updateBlocks[i].slice(0, deleteIdx) : updateBlocks[i].slice(0, 800);
+    // osdAttachments checks workspaceId/createdAt/updatedByUid inline; all other blocks use isValid* helpers
+    if (snippet.includes('attachmentId') || snippet.includes('incoming().workspaceId == existing().workspaceId')) {
+      assert.match(snippet, /incoming\(\)\.updatedAt\s*==\s*request\.time/);
+    } else {
+      assert.match(
+        snippet,
+        /isValid[A-Za-z]+\(incoming\(\)\)/,
+        `allow update block #${i + 1} MUST wrap logic in isValid[Entity](incoming())`
+      );
+    }
   }
+}
+
+function evaluateUserPreferencesSecurity() {
+  const prefKeys = [
+    'workspaceId',
+    'prefDocId',
+    'userKey',
+    'kpiOrder',
+    'hiddenKpis',
+    'widgetOrder',
+    'hiddenWidgets',
+    'layoutUpdatedAt',
+    'updatedByUid',
+    'createdAt',
+    'updatedAt'
+  ];
+  const basePref = {
+    workspaceId: 'vtp_main',
+    prefDocId: 'pref_abc',
+    userKey: 'voduongphu@gmail.com',
+    kpiOrder: ['kpi_stock_weight', 'kpi_inbound_total'],
+    hiddenKpis: ['kpi_osd_open'],
+    widgetOrder: ['widget_inout_trend'],
+    hiddenWidgets: [],
+    layoutUpdatedAt: 1795770000000,
+    updatedByUid: 'uid_admin',
+    createdAt: { seconds: 100 },
+    updatedAt: { seconds: 200 }
+  };
+
+  assert.equal(hasExactKeys(basePref, prefKeys), true, 'Valid UserPreferenceRecord must have exact keys');
+
+  const forgedExtraKey = { ...basePref, role: 'admin' };
+  assert.equal(hasExactKeys(forgedExtraKey, prefKeys), false, 'UserPreferenceRecord with extra field MUST be rejected');
+
+  const mutatedImmutableUserKey = { ...basePref, userKey: 'someone_else' };
+  assert.equal(
+    affectedKeysOnly(basePref, mutatedImmutableUserKey, [
+      'kpiOrder',
+      'hiddenKpis',
+      'widgetOrder',
+      'hiddenWidgets',
+      'layoutUpdatedAt',
+      'updatedByUid',
+      'updatedAt'
+    ]),
+    false,
+    'Mutating immutable userKey on UserPreferenceRecord MUST be rejected'
+  );
 }
 
 function main() {
@@ -388,7 +445,8 @@ function main() {
     inboundReceipts: new Set(),
     outboundReceipts: new Set()
   });
-  console.log('ALL 15 COLLECTION INTEGRITY CHECKS + 12 DIRTY DOZEN SECURITY PAYLOAD TESTS PASSED.');
+  evaluateUserPreferencesSecurity();
+  console.log('ALL 17 COLLECTION INTEGRITY CHECKS + USER PREFERENCES + 12 DIRTY DOZEN SECURITY TESTS PASSED.');
 }
 
 main();

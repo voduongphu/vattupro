@@ -788,6 +788,26 @@ export function buildAggregatedRecords(
   const keysByWhMat = new Map<string, string[]>();
   const keysByWhCode = new Map<string, string[]>();
 
+  // Sắp xếp phiếu nhập/xuất theo thứ tự tất định (Ngày chứng từ -> updatedAt -> Mã phiếu) để kết quả FIFO và khối lượng tồn luôn giống hệt nhau trên mọi thiết bị
+  const sortedInbounds = [...inbounds].sort((a, b) => {
+    const dA = (a.receiptDate || '').slice(0, 10);
+    const dB = (b.receiptDate || '').slice(0, 10);
+    if (dA !== dB) return dA.localeCompare(dB);
+    const uA = Number(a.updatedAt) || 0;
+    const uB = Number(b.updatedAt) || 0;
+    if (uA !== uB) return uA - uB;
+    return normKey(a.receiptCode || a.id).localeCompare(normKey(b.receiptCode || b.id));
+  });
+  const sortedOutbounds = [...outbounds].sort((a, b) => {
+    const dA = (a.issueDate || '').slice(0, 10);
+    const dB = (b.issueDate || '').slice(0, 10);
+    if (dA !== dB) return dA.localeCompare(dB);
+    const uA = Number(a.updatedAt) || 0;
+    const uB = Number(b.updatedAt) || 0;
+    if (uA !== uB) return uA - uB;
+    return normKey(a.issueCode || a.id).localeCompare(normKey(b.issueCode || b.id));
+  });
+
   // Bản đồ tra cứu Packing List & Shipment chuẩn cho từng mã vật tư
   const realPlByItemKey = new Map<string, { pl: string; shp: string }>();
   const realPlByMaterial = new Map<string, { pl: string; shp: string }>();
@@ -811,8 +831,8 @@ export function buildAggregatedRecords(
   }
 
   // 2. Tra cứu từ các phiếu nhập mua hàng thực tế (loại trừ phiếu nhập trả kho)
-  for (let i = 0; i < inbounds.length; i++) {
-    const rcp = inbounds[i];
+  for (let i = 0; i < sortedInbounds.length; i++) {
+    const rcp = sortedInbounds[i];
     if (rcp.inboundType === 'return') continue;
     const rcpCodeUpper = (rcp.receiptCode || '').toUpperCase().trim();
     const items = rcp.items || [];
@@ -871,8 +891,8 @@ export function buildAggregatedRecords(
     return { pl: cleanPl, shp: cleanShp };
   };
 
-  for (let i = 0; i < inbounds.length; i++) {
-    const receipt = inbounds[i];
+  for (let i = 0; i < sortedInbounds.length; i++) {
+    const receipt = sortedInbounds[i];
     const rDateYmd = (receipt.receiptDate || '').slice(0, 10);
     if (startDate && rDateYmd < startDate) continue;
     if (endDate && (strictEndDate ? rDateYmd >= endDate : rDateYmd > endDate)) continue;
@@ -983,8 +1003,8 @@ export function buildAggregatedRecords(
     }
   }
 
-  for (let i = 0; i < outbounds.length; i++) {
-    const receipt = outbounds[i];
+  for (let i = 0; i < sortedOutbounds.length; i++) {
+    const receipt = sortedOutbounds[i];
     const iDateYmd = (receipt.issueDate || '').slice(0, 10);
     if (startDate && iDateYmd < startDate) continue;
     if (endDate && (strictEndDate ? iDateYmd >= endDate : iDateYmd > endDate)) continue;
@@ -1622,7 +1642,6 @@ export const StorageService = {
 
       this.ensureInitialized();
       this.cleanupLegacyBatchFromPackage({
-        bumpTimestamp: Date.now(),
         emitMutation: false,
         notify: false
       });
@@ -2971,10 +2990,18 @@ export const StorageService = {
     };
   },
 
-  applyRemoteInboundReceipts(receipts: InboundReceipt[]): boolean {
+  applyRemoteInboundReceipts(
+    receipts: InboundReceipt[],
+    options?: { authoritativeCodes?: Set<string> }
+  ): boolean {
     if (!Array.isArray(receipts) || receipts.length === 0) return false;
     const tombstones = this.getTombstones();
-    const merged = mergeInboundReceiptsAdditive(this.getInboundReceipts(), receipts, tombstones.inbound);
+    const merged = mergeInboundReceiptsAdditive(
+      this.getInboundReceipts(),
+      receipts,
+      tombstones.inbound,
+      options
+    );
     const cleanedIn = cleanupLegacyInboundReceipts(merged.list);
     const inChanged = merged.changed || cleanedIn.changed;
     if (inChanged) {
@@ -2999,10 +3026,18 @@ export const StorageService = {
     return false;
   },
 
-  applyRemoteOutboundReceipts(receipts: OutboundReceipt[]): boolean {
+  applyRemoteOutboundReceipts(
+    receipts: OutboundReceipt[],
+    options?: { authoritativeCodes?: Set<string> }
+  ): boolean {
     if (!Array.isArray(receipts) || receipts.length === 0) return false;
     const tombstones = this.getTombstones();
-    const merged = mergeOutboundReceiptsAdditive(this.getOutboundReceipts(), receipts, tombstones.outbound);
+    const merged = mergeOutboundReceiptsAdditive(
+      this.getOutboundReceipts(),
+      receipts,
+      tombstones.outbound,
+      options
+    );
     const cleanedOut = cleanupLegacyOutboundReceipts(
       merged.list,
       getItem<InboundReceipt[]>(STORAGE_KEYS.INBOUND, []),

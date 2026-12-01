@@ -443,6 +443,36 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isBoundedPrefIdList(listVal, minLen) {
+      return listVal is list &&
+        listVal.size() >= minLen &&
+        listVal.size() <= 24 &&
+        (listVal.size() == 0 || (listVal.size() > 0 && listVal[0] is string && listVal[0].size() >= 1 && listVal[0].size() <= 64));
+    }
+
+    function isValidUserPreferenceRecord(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'prefDocId', 'userKey', 'kpiOrder', 'hiddenKpis',
+          'widgetOrder', 'hiddenWidgets', 'layoutUpdatedAt', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'workspaceId', 'prefDocId', 'userKey', 'kpiOrder', 'hiddenKpis',
+          'widgetOrder', 'hiddenWidgets', 'layoutUpdatedAt', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidWorkspaceId(data.workspaceId) &&
+        isValidId(data.prefDocId) &&
+        data.userKey is string && data.userKey.size() >= 1 && data.userKey.size() <= 160 &&
+        isBoundedPrefIdList(data.kpiOrder, 1) &&
+        isBoundedPrefIdList(data.hiddenKpis, 0) &&
+        isBoundedPrefIdList(data.widgetOrder, 1) &&
+        isBoundedPrefIdList(data.hiddenWidgets, 0) &&
+        isNonNegNumber(data.layoutUpdatedAt) &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.updatedByUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // 1. /admins/{adminUid}
     // =========================================================================
@@ -1132,6 +1162,46 @@ service cloud.firestore {
         );
 
         allow delete: if isVerifiedUser() && isValidWorkspaceId(workspaceId) && isValidId(historyUid) && isAdmin();
+      }
+
+      // =======================================================================
+      // 17. /workspaces/{workspaceId}/userPreferences/{prefDocId}
+      // =======================================================================
+      match /userPreferences/{prefDocId} {
+        allow get: if isVerifiedUser() &&
+          isValidWorkspaceId(workspaceId) &&
+          isValidId(prefDocId) &&
+          isActiveMember(workspaceId);
+        allow list: if false;
+
+        allow create: if isVerifiedUser() &&
+          isValidWorkspaceId(workspaceId) &&
+          isValidId(prefDocId) &&
+          isValidUserPreferenceRecord(incoming()) &&
+          incoming().workspaceId == workspaceId &&
+          incoming().prefDocId == prefDocId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isActiveMember(workspaceId);
+
+        allow update: if (
+          isVerifiedUser() &&
+          isValidWorkspaceId(workspaceId) &&
+          isValidId(prefDocId) &&
+          isValidUserPreferenceRecord(incoming()) &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().prefDocId == existing().prefDocId &&
+          incoming().userKey == existing().userKey &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isActiveMember(workspaceId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'kpiOrder', 'hiddenKpis', 'widgetOrder', 'hiddenWidgets',
+            'layoutUpdatedAt', 'updatedByUid', 'updatedAt'
+          ])
+        );
+
+        allow delete: if isVerifiedUser() && isValidWorkspaceId(workspaceId) && isValidId(prefDocId) && isAdmin();
       }
     }
   }

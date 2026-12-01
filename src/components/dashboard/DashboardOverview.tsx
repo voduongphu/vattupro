@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { StorageService } from '../../services/storage';
+import { SyncService } from '../../services/syncService';
 import { InboundReceipt, OutboundReceipt, User } from '../../types/inventory';
 import {
   getAuthorizedWarehouses,
@@ -22,10 +23,14 @@ import {
   buildWarehouseStockBreakdown,
   computeWidgetRowSpans,
   getDefaultDashboardLayout,
-  loadDashboardLayout,
+  loadDashboardLayoutForUser,
   moveIdByStep,
+  normalizeDashboardPrefKey,
   reorderIds,
+  resolveDashboardPrefKey,
   saveDashboardLayout,
+  setActiveDashboardPrefKey,
+  subscribeDashboardLayoutChanges,
   toggleHiddenId
 } from '../../utils/dashboardLayout';
 import { formatVoucherDateVi } from '../../services/excelService';
@@ -81,10 +86,15 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({ onNavigate
   const { language, t } = useLanguage();
   const locale = language === 'en' ? 'en-US' : 'vi-VN';
 
-  const userLayoutKey = currentUser?.id || currentUser?.username || 'default';
-  const [layout, setLayout] = useState<DashboardLayoutConfig>(() =>
-    loadDashboardLayout(userLayoutKey)
-  );
+  const userLayoutKey = resolveDashboardPrefKey(currentUser);
+  const currentUserRef = useRef(currentUser);
+  currentUserRef.current = currentUser;
+  const [layout, setLayout] = useState<DashboardLayoutConfig>(() => {
+    setActiveDashboardPrefKey(userLayoutKey);
+    return loadDashboardLayoutForUser(currentUser).config;
+  });
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
   const [isCustomizing, setIsCustomizing] = useState(false);
 
   // Drag & Drop state (KPI cards and Main widgets are reordered within their respective zones)
@@ -135,19 +145,36 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({ onNavigate
     warehouseBreakdown: [] as WarehouseStockSummaryItem[]
   });
 
-  // Reload per-user layout when switching accounts
+  // Nạp cấu hình theo khóa tài khoản đồng nhất + lắng nghe đồng bộ từ Cloud/máy khác
   useEffect(() => {
-    setLayout(loadDashboardLayout(userLayoutKey));
+    const activeUser = currentUserRef.current;
+    setActiveDashboardPrefKey(userLayoutKey);
+    const loaded = loadDashboardLayoutForUser(activeUser);
+    layoutRef.current = loaded.config;
+    setLayout(loaded.config);
+    void SyncService.syncActiveDashboardLayout(activeUser);
+
+    return subscribeDashboardLayoutChanges((changedKey, nextConfig) => {
+      if (normalizeDashboardPrefKey(changedKey) === userLayoutKey) {
+        layoutRef.current = nextConfig;
+        setLayout(nextConfig);
+      }
+    });
   }, [userLayoutKey]);
 
   const updateLayout = (
     updater: (prev: DashboardLayoutConfig) => DashboardLayoutConfig
   ) => {
-    setLayout((prev) => {
-      const next = updater(prev);
-      saveDashboardLayout(next, userLayoutKey);
-      return next;
-    });
+    const prev = layoutRef.current;
+    const next = updater(prev);
+    const withTs: DashboardLayoutConfig = {
+      ...next,
+      updatedAt: Math.max(Date.now(), (Number(prev.updatedAt) || 0) + 1)
+    };
+    layoutRef.current = withTs;
+    saveDashboardLayout(withTs, userLayoutKey);
+    setLayout(withTs);
+    void SyncService.saveAndSyncDashboardLayout(currentUserRef.current, withTs);
   };
 
   useEffect(() => {

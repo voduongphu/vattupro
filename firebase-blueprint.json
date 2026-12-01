@@ -1292,6 +1292,82 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserPreferenceRecord": {
+      "title": "UserPreferenceRecord",
+      "description": "Cross-device persisted dashboard layout customization preferences (KPI cards and widgets order and visibility) per user key.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "description": "Parent workspace ID.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "prefDocId": {
+          "type": "string",
+          "description": "Deterministic preference document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userKey": {
+          "type": "string",
+          "description": "Canonical normalized user preference key.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "kpiOrder": {
+          "type": "array",
+          "description": "Ordered list of KPI card identifiers."
+        },
+        "hiddenKpis": {
+          "type": "array",
+          "description": "List of hidden KPI card identifiers."
+        },
+        "widgetOrder": {
+          "type": "array",
+          "description": "Ordered list of main dashboard widget identifiers."
+        },
+        "hiddenWidgets": {
+          "type": "array",
+          "description": "List of hidden main dashboard widget identifiers."
+        },
+        "layoutUpdatedAt": {
+          "type": "number",
+          "description": "Epoch millisecond timestamp when user last customized layout."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the writer.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "workspaceId",
+        "prefDocId",
+        "userKey",
+        "kpiOrder",
+        "hiddenKpis",
+        "widgetOrder",
+        "hiddenWidgets",
+        "layoutUpdatedAt",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1358,6 +1434,10 @@
     "/workspaces/{workspaceId}/loginHistory/{historyUid}": {
       "schema": "LoginHistoryRecord",
       "description": "Admin-auditable per-user login history records."
+    },
+    "/workspaces/{workspaceId}/userPreferences/{prefDocId}": {
+      "schema": "UserPreferenceRecord",
+      "description": "Cross-device synced dashboard layout preferences per user key."
     }
   }
 }

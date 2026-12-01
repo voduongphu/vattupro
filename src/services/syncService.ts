@@ -51,6 +51,18 @@ import {
   mergeSyncTransferProgress,
   type SyncTransferProgress
 } from '../utils/cloudSyncHelpers';
+import {
+  type DashboardLayoutConfig,
+  applyRemoteDashboardLayout,
+  getActiveDashboardPrefKey,
+  isDashboardLayoutDirty,
+  isDefaultDashboardLayout,
+  loadDashboardLayoutForUser,
+  markDashboardLayoutDirty,
+  normalizeDashboardPrefKey,
+  resolveDashboardPrefKey,
+  setActiveDashboardPrefKey
+} from '../utils/dashboardLayout';
 
 export {
   compareVersionVectors,
@@ -86,6 +98,7 @@ interface ServerManifest {
   inboundManifest: ManifestReceiptEntry[];
   outboundManifest: ManifestReceiptEntry[];
   osd?: OsdReceipt[];
+  dashboardPreferences?: Record<string, DashboardLayoutConfig>;
 }
 
 export interface SessionInvalidationInfo {
@@ -1279,11 +1292,32 @@ async function reconcileLocalServerOnly(options?: {
     }
   }
 
+  if (manifest.dashboardPreferences && typeof manifest.dashboardPreferences === 'object') {
+    const activePrefKey = getActiveDashboardPrefKey();
+    const targetKeys = new Set<string>();
+    if (activePrefKey && activePrefKey !== 'default') targetKeys.add(activePrefKey);
+    const currentSessUser = getStoredUnifiedSession()?.user;
+    if (currentSessUser) targetKeys.add(resolveDashboardPrefKey(currentSessUser));
+
+    targetKeys.forEach((prefKey) => {
+      const remotePref = manifest.dashboardPreferences?.[prefKey];
+      if (remotePref) {
+        const res = applyRemoteDashboardLayout(prefKey, remotePref);
+        if (res.changed) pulledChanges = true;
+      }
+    });
+  }
+
+  const activePrefKeyForDirty = getActiveDashboardPrefKey();
+  const hasDirtyLocalPref =
+    activePrefKeyForDirty !== 'default' && isDashboardLayoutDirty(activePrefKeyForDirty);
+
   // Fast-path: Nếu revision máy chủ không đổi và cục bộ không phát sinh thay đổi mới -> bỏ qua toàn bộ vòng lặp băm O(N)
   if (
     hasCompletedInitialLocalSync &&
     manifest.serverRevision === lastKnownServerRev &&
     !metaDirty &&
+    !hasDirtyLocalPref &&
     !materialsDirty &&
     !localReceiptsDirty
   ) {
@@ -1295,14 +1329,23 @@ async function reconcileLocalServerOnly(options?: {
   const localTombstones = StorageService.getTombstones();
   computeMetaDigest(localUsers, localWhs, localTombstones, StorageService.getOsdReceipts());
 
-  if (metaDirty) {
+  if (metaDirty || hasDirtyLocalPref) {
     options?.onWorkDetected?.();
+    const localPrefPayload: Record<string, DashboardLayoutConfig> | undefined =
+      hasDirtyLocalPref
+        ? {
+            [activePrefKeyForDirty]: loadDashboardLayoutForUser(
+              getStoredUnifiedSession()?.user || { id: '', username: activePrefKeyForDirty }
+            ).config
+          }
+        : undefined;
     const metaRes = await fetchJson<{
       serverRevision: number;
       users: User[];
       warehouses: Warehouse[];
       tombstones: TombstoneMap;
       osd?: OsdReceipt[];
+      dashboardPreferences?: Record<string, DashboardLayoutConfig>;
     }>('/api/sync/meta', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1311,7 +1354,8 @@ async function reconcileLocalServerOnly(options?: {
         users: localUsers,
         warehouses: localWhs,
         tombstones: localTombstones,
-        osd: StorageService.getOsdReceipts()
+        osd: StorageService.getOsdReceipts(),
+        dashboardPreferences: localPrefPayload
       })
     });
     StorageService.applyRemoteMeta({
@@ -1321,6 +1365,14 @@ async function reconcileLocalServerOnly(options?: {
     });
     if (Array.isArray(metaRes.osd) && metaRes.osd.length > 0) {
       StorageService.applyRemoteOsdReceipts(metaRes.osd);
+    }
+    if (metaRes.dashboardPreferences && activePrefKeyForDirty !== 'default') {
+      const mergedPref = metaRes.dashboardPreferences[activePrefKeyForDirty];
+      if (mergedPref) {
+        applyRemoteDashboardLayout(activePrefKeyForDirty, mergedPref);
+      } else if (hasDirtyLocalPref) {
+        markDashboardLayoutDirty(activePrefKeyForDirty, false);
+      }
     }
     metaDirty = false;
     lastKnownServerRev = Math.max(lastKnownServerRev, metaRes.serverRevision);
@@ -1911,6 +1963,8 @@ function setupBroadcastChannel(): void {
         }
       } else if (data.type === 'sync:local_changed') {
         void reconcileInternal();
+      } else if (data.type === 'sync:dashboard_layout' && data.userKey && data.config) {
+        applyRemoteDashboardLayout(String(data.userKey), data.config);
       }
     };
   } catch {
@@ -2123,6 +2177,12 @@ export const SyncService = {
 
     purgeLegacySessionKeys();
     setupBroadcastChannel();
+    const initialSess = getStoredUnifiedSession();
+    if (initialSess?.user) {
+      const prefKey = resolveDashboardPrefKey(initialSess.user);
+      setActiveDashboardPrefKey(prefKey);
+      loadDashboardLayoutForUser(initialSess.user);
+    }
 
     FirestoreSyncService.init({
       isLocalSessionStillActive: (token: string) =>
@@ -2844,6 +2904,13 @@ export const SyncService = {
     if (res.success) {
       const current = getStoredUnifiedSession();
       if (current) {
+        const prefKey = resolveDashboardPrefKey(current.user);
+        setActiveDashboardPrefKey(prefKey);
+        const migrated = loadDashboardLayoutForUser(current.user);
+        FirestoreSyncService.watchDashboardPreferences(prefKey);
+        if (migrated.migratedFromLegacy || isDashboardLayoutDirty(prefKey)) {
+          void FirestoreSyncService.syncDashboardPreferences(prefKey);
+        }
         void FirestoreSyncService.syncActiveSessionToCloudIfConnected(current.session);
         const fbUid = FirestoreSyncService.getCurrentFirebaseUser()?.uid || current.user.authUid;
         const entry = createLoginHistoryEntry({
@@ -3125,6 +3192,13 @@ export const SyncService = {
             user: cloudRes.user,
             session: cloudRes.session
           });
+          {
+            const prefKey = resolveDashboardPrefKey(cloudRes.user);
+            setActiveDashboardPrefKey(prefKey);
+            loadDashboardLayoutForUser(cloudRes.user);
+            FirestoreSyncService.watchDashboardPreferences(prefKey);
+            void FirestoreSyncService.syncDashboardPreferences(prefKey, { forcePull: true });
+          }
 
           const loginEntry = createLoginHistoryEntry({
             user: cloudRes.user,
@@ -4639,6 +4713,97 @@ export const SyncService = {
       ...res,
       entries: enrichLoginHistoryEntriesWithUsers(res.entries, StorageService.getUsers())
     };
+  },
+
+  async saveAndSyncDashboardLayout(
+    user: Pick<User, 'id' | 'username' | 'email'> | null | undefined,
+    config: DashboardLayoutConfig
+  ): Promise<void> {
+    const prefKey = resolveDashboardPrefKey(user || getStoredUnifiedSession()?.user);
+    setActiveDashboardPrefKey(prefKey);
+    if (prefKey === 'default') return;
+
+    markDashboardLayoutDirty(prefKey, true);
+    try {
+      authChannel?.postMessage({
+        type: 'sync:dashboard_layout',
+        userKey: prefKey,
+        config
+      });
+    } catch {
+      // ignore broadcast errors
+    }
+
+    if (
+      !FirestoreSyncService.isConnectionPaused() &&
+      (FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser())
+    ) {
+      await FirestoreSyncService.syncDashboardPreferences(prefKey, { pushConfig: config });
+      return;
+    }
+
+    try {
+      const metaRes = await fetchJson<{
+        ok: boolean;
+        serverRevision: number;
+        dashboardPreferences?: Record<string, DashboardLayoutConfig>;
+      }>('/api/sync/meta', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientId: CLIENT_ID,
+          dashboardPreferences: { [prefKey]: config }
+        })
+      });
+      if (metaRes.serverRevision) {
+        lastKnownServerRev = Math.max(lastKnownServerRev, metaRes.serverRevision);
+      }
+      if (metaRes.dashboardPreferences?.[prefKey]) {
+        applyRemoteDashboardLayout(prefKey, metaRes.dashboardPreferences[prefKey]);
+      } else {
+        markDashboardLayoutDirty(prefKey, false);
+      }
+    } catch {
+      // keep dirty flag for next sync cycle
+    }
+  },
+
+  async syncActiveDashboardLayout(
+    user: Pick<User, 'id' | 'username' | 'email'> | null | undefined
+  ): Promise<void> {
+    const targetUser = user || getStoredUnifiedSession()?.user;
+    if (!targetUser) return;
+    const prefKey = resolveDashboardPrefKey(targetUser);
+    setActiveDashboardPrefKey(prefKey);
+    const loaded = loadDashboardLayoutForUser(targetUser);
+    const needPushLocal =
+      loaded.migratedFromLegacy ||
+      isDashboardLayoutDirty(prefKey) ||
+      (!isDefaultDashboardLayout(loaded.config) && (Number(loaded.config.updatedAt) || 0) > 0);
+
+    if (
+      !FirestoreSyncService.isConnectionPaused() &&
+      (FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser())
+    ) {
+      FirestoreSyncService.watchDashboardPreferences(prefKey);
+      await FirestoreSyncService.syncDashboardPreferences(prefKey, { forcePull: true });
+      return;
+    }
+
+    try {
+      const manifest = await fetchJson<ServerManifest>(`/api/sync/manifest?t=${Date.now()}`);
+      const remotePref = manifest.dashboardPreferences?.[normalizeDashboardPrefKey(prefKey)];
+      if (remotePref) {
+        const res = applyRemoteDashboardLayout(prefKey, remotePref);
+        if (res.needsPushLocal) {
+          await this.saveAndSyncDashboardLayout(targetUser, res.merged);
+        }
+      } else if (needPushLocal) {
+        await this.saveAndSyncDashboardLayout(targetUser, loaded.config);
+      }
+    } catch {
+      // ignore transient network errors
+    }
   },
 
   stop(): void {

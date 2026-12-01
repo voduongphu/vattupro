@@ -1722,4 +1722,42 @@ describe('cloudSyncHelpers', () => {
       deadline.dispose();
     }
   });
+
+  it('keeps encodeMetaDigestV2 <= 128 chars without truncating out domain digest even for thousands of records', () => {
+    const largeInbounds = Array.from({ length: 1200 }, (_, i) => makeInbound(i + 1, `note-${i}`));
+    const largeOutbounds: OutboundReceipt[] = Array.from({ length: 1200 }, (_, i) => ({
+      id: `out-${i}`,
+      issueCode: `PX-LP-2026-${String(i + 1).padStart(4, '0')}`,
+      issueDate: '2026-05-10',
+      warehouseId: 'wh-1',
+      warehouseName: 'Kho Long Phú 1',
+      recipientDepartment: 'Thi công',
+      recipientName: 'A',
+      issuerName: 'B',
+      items: [],
+      totalQuantity: 5,
+      totalWeightKg: 100,
+      createdAt: '2026-05-10',
+      createdBy: 'admin',
+      updatedAt: 50000 + i
+    }));
+    const parts = {
+      u: computeUsersDomainDigest([makeUser({ id: 'u1', username: 'admin' })]),
+      w: computeWarehousesDomainDigest([]),
+      t: computeTombstonesDomainDigest({
+        inbound: { a: 1, b: 2 },
+        outbound: { c: 3 },
+        materials: {},
+        warehouses: {},
+        users: {},
+        osd: {}
+      }),
+      o: computeOsdDomainDigest([]),
+      in: computeInboundDomainDigest(largeInbounds),
+      out: computeOutboundDomainDigest(largeOutbounds)
+    };
+    const encoded = encodeMetaDigestV2(parts);
+    assert.ok(encoded.length <= 128, `Expected <= 128 chars, got ${encoded.length}: ${encoded}`);
+    assert.deepEqual(parseMetaDigestV2(encoded), parts);
+  });
 });

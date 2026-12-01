@@ -1048,7 +1048,8 @@ function makeOutboundItemSig(it: OutboundItemDetail): string {
 export function mergeInboundReceiptsAdditive(
   existing: InboundReceipt[],
   incoming: InboundReceipt[],
-  tombstones: Record<string, number>
+  tombstones: Record<string, number>,
+  options?: { authoritativeCodes?: Set<string> }
 ): { list: InboundReceipt[]; changed: boolean; touchedCodes: string[] } {
   let changed = false;
   const touchedSet = new Set<string>();
@@ -1135,9 +1136,10 @@ export function mergeInboundReceiptsAdditive(
       const currTs = Number(curr.updatedAt) || 0;
       const incRev = Number(inc.itemsReplacedAt) || 0;
       const currRev = Number(curr.itemsReplacedAt) || 0;
+      const isAuthoritativeReplace = Boolean(options?.authoritativeCodes?.has(rKey));
 
-      // Trường hợp 1: Bản ghi đến từ thao tác Admin sửa phiếu mới hơn -> thay thế toàn bộ items & thông tin phiếu theo bản sửa mới nhất
-      if (incRev > currRev) {
+      // Trường hợp 1: Bản ghi đến từ thao tác sửa phiếu mới hơn hoặc nguồn Cloud chuẩn cho phiếu chưa sửa cục bộ -> thay thế toàn bộ items & thông tin phiếu
+      if (incRev > currRev || isAuthoritativeReplace) {
         const dedupedIncItems: InboundItemDetail[] = [];
         const seenSigs = new Set<string>();
         for (let j = 0; j < incItems.length; j++) {
@@ -1148,6 +1150,14 @@ export function mergeInboundReceiptsAdditive(
           }
         }
         const sums = sumInboundItems(dedupedIncItems);
+        const nextItemsReplacedAt = isAuthoritativeReplace
+          ? incRev > 0
+            ? incRev
+            : undefined
+          : incRev;
+        const nextUpdatedAt = isAuthoritativeReplace
+          ? Math.max(incTs, incRev, 1)
+          : Math.max(currTs, incTs, incRev) || 1;
         targetArr[targetIdx] = {
           ...curr,
           ...inc,
@@ -1158,8 +1168,8 @@ export function mergeInboundReceiptsAdditive(
           totalQuantity: sums.totalQuantity,
           totalWeightKg: sums.totalWeightKg,
           totalAmount: sums.totalAmount,
-          updatedAt: Math.max(currTs, incTs, incRev) || 1,
-          itemsReplacedAt: incRev,
+          updatedAt: nextUpdatedAt,
+          itemsReplacedAt: nextItemsReplacedAt,
           lastEditedBy: inc.lastEditedBy ?? curr.lastEditedBy,
           lastEditedAt: inc.lastEditedAt ?? curr.lastEditedAt
         };
@@ -1275,7 +1285,8 @@ export function mergeInboundReceiptsAdditive(
 export function mergeOutboundReceiptsAdditive(
   existing: OutboundReceipt[],
   incoming: OutboundReceipt[],
-  tombstones: Record<string, number>
+  tombstones: Record<string, number>,
+  options?: { authoritativeCodes?: Set<string> }
 ): { list: OutboundReceipt[]; changed: boolean; touchedCodes: string[] } {
   let changed = false;
   const touchedSet = new Set<string>();
@@ -1354,9 +1365,10 @@ export function mergeOutboundReceiptsAdditive(
       const currTs = Number(curr.updatedAt) || 0;
       const incRev = Number(inc.itemsReplacedAt) || 0;
       const currRev = Number(curr.itemsReplacedAt) || 0;
+      const isAuthoritativeReplace = Boolean(options?.authoritativeCodes?.has(rKey));
 
-      // Trường hợp 1: Bản ghi đến từ thao tác Admin sửa phiếu xuất mới hơn -> thay thế toàn bộ items & header theo bản sửa mới nhất
-      if (incRev > currRev) {
+      // Trường hợp 1: Bản ghi đến từ thao tác sửa phiếu xuất mới hơn hoặc nguồn Cloud chuẩn cho phiếu chưa sửa cục bộ -> thay thế toàn bộ items & header
+      if (incRev > currRev || isAuthoritativeReplace) {
         const dedupedIncItems: OutboundItemDetail[] = [];
         const seenSigs = new Set<string>();
         for (let j = 0; j < incItems.length; j++) {
@@ -1367,6 +1379,14 @@ export function mergeOutboundReceiptsAdditive(
           }
         }
         const sums = sumOutboundItems(dedupedIncItems);
+        const nextItemsReplacedAt = isAuthoritativeReplace
+          ? incRev > 0
+            ? incRev
+            : undefined
+          : incRev;
+        const nextUpdatedAt = isAuthoritativeReplace
+          ? Math.max(incTs, incRev, 1)
+          : Math.max(currTs, incTs, incRev) || 1;
         targetArr[targetIdx] = {
           ...curr,
           ...inc,
@@ -1376,8 +1396,8 @@ export function mergeOutboundReceiptsAdditive(
           packingListSummary: computePackingListSummary(dedupedIncItems),
           totalQuantity: sums.totalQuantity,
           totalWeightKg: sums.totalWeightKg,
-          updatedAt: Math.max(currTs, incTs, incRev) || 1,
-          itemsReplacedAt: incRev,
+          updatedAt: nextUpdatedAt,
+          itemsReplacedAt: nextItemsReplacedAt,
           lastEditedBy: inc.lastEditedBy ?? curr.lastEditedBy,
           lastEditedAt: inc.lastEditedAt ?? curr.lastEditedAt
         };

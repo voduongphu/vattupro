@@ -82,6 +82,17 @@ import {
   sanitizeLoginHistoryEntryForCloud
 } from '../utils/loginHistory';
 import {
+  DashboardLayoutConfig,
+  applyRemoteDashboardLayout,
+  getActiveDashboardPrefKey,
+  isDashboardLayoutDirty,
+  isDefaultDashboardLayout,
+  loadDashboardLayout,
+  markDashboardLayoutDirty,
+  normalizeDashboardPrefKey,
+  sanitizeDashboardLayout
+} from '../utils/dashboardLayout';
+import {
   computeUsersDomainDigest,
   computeWarehousesDomainDigest,
   computeTombstonesDomainDigest,
@@ -233,7 +244,11 @@ let currentState: CloudSyncSnapshotState = {
 let workspaceUnsub: Unsubscribe | null = null;
 let sessionUnsub: Unsubscribe | null = null;
 let osdUnsub: Unsubscribe | null = null;
+let prefUnsub: Unsubscribe | null = null;
 let watchedSessionDocId: string | null = null;
+let watchedPrefKey: string | null = null;
+let prefSyncedForKey: string | null = null;
+let prefSyncInFlightPromise: Promise<{ pulled: boolean; pushed: boolean }> | null = null;
 let workspaceReadyPromise: Promise<boolean> | null = null;
 let workspaceReadyUid: string | null = null;
 let verifiedWorkspaceUid: string | null = null;
@@ -573,6 +588,9 @@ function resetCloudSessionCaches(clearStorage = false): void {
   latestObservedRemoteMaterialsDigest = '';
   latestObservedRemoteUpdatedAtMs = 0;
   lastSyncedOsdDigest = '';
+  watchedPrefKey = null;
+  prefSyncedForKey = null;
+  prefSyncInFlightPromise = null;
   cloudInboundIndexCache = null;
   cloudOutboundIndexCache = null;
   ramChunkDigests = {};
@@ -2457,6 +2475,202 @@ function attachWorkspaceRealtimeListener(): void {
   );
 }
 
+function resolveEffectivePrefKey(rawKey?: string | null): string {
+  const direct = normalizeDashboardPrefKey(rawKey);
+  if (direct && direct !== 'default') return direct;
+  const active = getActiveDashboardPrefKey();
+  if (active && active !== 'default') return active;
+  const email = auth.currentUser?.email;
+  if (email) return normalizeDashboardPrefKey(email);
+  return 'default';
+}
+
+function serializeDashboardPrefMutable(config: DashboardLayoutConfig): Record<string, any> {
+  const cleanCfg = sanitizeDashboardLayout(config);
+  const boundIds = (arr: readonly string[]) =>
+    arr
+      .map((s) => cleanStr(s, 64, ''))
+      .filter(Boolean)
+      .slice(0, 24);
+  return {
+    kpiOrder: boundIds(cleanCfg.kpiOrder),
+    hiddenKpis: boundIds(cleanCfg.hiddenKpis),
+    widgetOrder: boundIds(cleanCfg.widgetOrder),
+    hiddenWidgets: boundIds(cleanCfg.hiddenWidgets),
+    layoutUpdatedAt: cleanNum(cleanCfg.updatedAt, 0)
+  };
+}
+
+function deserializeDashboardPrefDoc(raw: unknown): DashboardLayoutConfig {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return sanitizeDashboardLayout({
+    kpiOrder: obj.kpiOrder,
+    hiddenKpis: obj.hiddenKpis,
+    widgetOrder: obj.widgetOrder,
+    hiddenWidgets: obj.hiddenWidgets,
+    updatedAt: Number(obj.layoutUpdatedAt ?? obj.updatedAt) || 0
+  });
+}
+
+function attachUserPreferencesListener(rawUserKey?: string): void {
+  if (cloudConnectionPaused) return;
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified || verifiedWorkspaceUid !== fbUser.uid) return;
+  const normPrefKey = resolveEffectivePrefKey(rawUserKey);
+  if (!normPrefKey || normPrefKey === 'default') return;
+  if (prefUnsub && watchedPrefKey === normPrefKey) return;
+
+  if (prefUnsub) {
+    prefUnsub();
+    prefUnsub = null;
+  }
+  watchedPrefKey = normPrefKey;
+  const prefDocId = makeSafeDocId('pref', normPrefKey);
+  const prefPath = `workspaces/${WORKSPACE_ID}/userPreferences/${prefDocId}`;
+  const prefRef = doc(db, 'workspaces', WORKSPACE_ID, 'userPreferences', prefDocId);
+
+  prefUnsub = onSnapshot(
+    prefRef,
+    (snap) => {
+      if (!snap.exists()) return;
+      knownExistingPaths.add(prefRef.path);
+      const remoteCfg = deserializeDashboardPrefDoc(snap.data());
+      applyRemoteDashboardLayout(normPrefKey, remoteCfg);
+      prefSyncedForKey = normPrefKey;
+    },
+    (err) => {
+      if (isQuotaExceededError(err)) {
+        notifyFirestoreQuotaExceeded(300_000, err);
+        return;
+      }
+      try {
+        handleFirestoreError(err, OperationType.GET, prefPath);
+      } catch {
+        // ignore transient listener errors
+      }
+    }
+  );
+}
+
+async function syncUserPreferenceDoc(
+  fbUser: FirebaseUser,
+  rawUserKey?: string,
+  options?: { pushConfig?: DashboardLayoutConfig; forcePull?: boolean }
+): Promise<{ pulled: boolean; pushed: boolean }> {
+  if (cloudConnectionPaused || isFirestoreCircuitOpen() || !fbUser.emailVerified) {
+    return { pulled: false, pushed: false };
+  }
+  const runTask = async (): Promise<{ pulled: boolean; pushed: boolean }> => {
+    const ready = await ensureWorkspaceReady(fbUser);
+    if (!ready) return { pulled: false, pushed: false };
+
+    const normPrefKey = resolveEffectivePrefKey(rawUserKey);
+    const prefDocId = makeSafeDocId('pref', normPrefKey);
+    const prefPath = `workspaces/${WORKSPACE_ID}/userPreferences/${prefDocId}`;
+    const prefRef = doc(db, 'workspaces', WORKSPACE_ID, 'userPreferences', prefDocId);
+    const cleanUserKey = cleanStr(normPrefKey, 160, 'default');
+
+    if (options?.pushConfig) {
+      const cfgToWrite = sanitizeDashboardLayout({
+        ...options.pushConfig,
+        updatedAt: Math.max(Number(options.pushConfig.updatedAt) || 0, Date.now())
+      });
+      await writeSingleProtectedDoc(
+        prefRef,
+        prefPath,
+        {
+          workspaceId: WORKSPACE_ID,
+          prefDocId,
+          userKey: cleanUserKey
+        },
+        serializeDashboardPrefMutable(cfgToWrite)
+      );
+      markDashboardLayoutDirty(normPrefKey, false);
+      prefSyncedForKey = normPrefKey;
+      attachUserPreferencesListener(normPrefKey);
+      return { pulled: false, pushed: true };
+    }
+
+    const snap = await safeGetDoc(prefRef, prefPath);
+    if (!snap.exists()) {
+      const localCfg = loadDashboardLayout(normPrefKey);
+      const shouldPushInitial =
+        isDashboardLayoutDirty(normPrefKey) ||
+        (Number(localCfg.updatedAt) || 0) > 0 ||
+        !isDefaultDashboardLayout(localCfg);
+      if (shouldPushInitial) {
+        const cfgToPush = sanitizeDashboardLayout({
+          ...localCfg,
+          updatedAt: Math.max(Number(localCfg.updatedAt) || 0, Date.now())
+        });
+        await writeSingleProtectedDoc(
+          prefRef,
+          prefPath,
+          {
+            workspaceId: WORKSPACE_ID,
+            prefDocId,
+            userKey: cleanUserKey
+          },
+          serializeDashboardPrefMutable(cfgToPush)
+        );
+        markDashboardLayoutDirty(normPrefKey, false);
+        prefSyncedForKey = normPrefKey;
+        attachUserPreferencesListener(normPrefKey);
+        return { pulled: false, pushed: true };
+      }
+      prefSyncedForKey = normPrefKey;
+      attachUserPreferencesListener(normPrefKey);
+      return { pulled: false, pushed: false };
+    }
+
+    knownExistingPaths.add(prefRef.path);
+    const remoteCfg = deserializeDashboardPrefDoc(snap.data());
+    const applyRes = applyRemoteDashboardLayout(normPrefKey, remoteCfg);
+    if (applyRes.needsPushLocal || isDashboardLayoutDirty(normPrefKey)) {
+      const cfgToPush = sanitizeDashboardLayout({
+        ...applyRes.merged,
+        updatedAt: Math.max(
+          Number(applyRes.merged.updatedAt) || 0,
+          (Number(remoteCfg.updatedAt) || 0) + 1,
+          Date.now()
+        )
+      });
+      await writeSingleProtectedDoc(
+        prefRef,
+        prefPath,
+        {
+          workspaceId: WORKSPACE_ID,
+          prefDocId,
+          userKey: cleanUserKey
+        },
+        serializeDashboardPrefMutable(cfgToPush)
+      );
+      markDashboardLayoutDirty(normPrefKey, false);
+      prefSyncedForKey = normPrefKey;
+      attachUserPreferencesListener(normPrefKey);
+      return { pulled: applyRes.changed, pushed: true };
+    }
+
+    prefSyncedForKey = normPrefKey;
+    attachUserPreferencesListener(normPrefKey);
+    return { pulled: applyRes.changed, pushed: false };
+  };
+
+  if (options?.pushConfig) {
+    return await runTask();
+  }
+  if (prefSyncInFlightPromise) {
+    return await prefSyncInFlightPromise;
+  }
+  const p = runTask().finally(() => {
+    if (prefSyncInFlightPromise === p) {
+      prefSyncInFlightPromise = null;
+    }
+  });
+  prefSyncInFlightPromise = p;
+  return await p;
+}
+
 function detachAllListeners(): void {
   if (workspaceUnsub) {
     workspaceUnsub();
@@ -2470,7 +2684,12 @@ function detachAllListeners(): void {
     sessionUnsub();
     sessionUnsub = null;
   }
+  if (prefUnsub) {
+    prefUnsub();
+    prefUnsub = null;
+  }
   watchedSessionDocId = null;
+  watchedPrefKey = null;
 }
 
 // ============================================================================
@@ -5013,32 +5232,50 @@ export const FirestoreSyncService = {
             remoteMatsCount > localMats.length);
 
         const effectivePullUsers = hasV2Checkpoint
-          ? (remoteV2!.u !== cpRemoteV2!.u && plan.pullUsers) || missingLocalAccounts || adminMissingPii
+          ? ((remoteV2!.u !== cpRemoteV2!.u || !dirtyFlags.users || forceRefresh) && plan.pullUsers) ||
+            missingLocalAccounts ||
+            adminMissingPii
           : plan.pullUsers;
         const effectivePullWarehouses = hasV2Checkpoint
-          ? (remoteV2!.w !== cpRemoteV2!.w && plan.pullWarehouses) || missingLocalWhs
+          ? ((remoteV2!.w !== cpRemoteV2!.w || !dirtyFlags.warehouses || forceRefresh) &&
+              plan.pullWarehouses) ||
+            missingLocalWhs
           : plan.pullWarehouses;
         const effectivePullTombstones = hasV2Checkpoint
-          ? remoteV2!.t !== cpRemoteV2!.t && plan.pullTombstones
+          ? (remoteV2!.t !== cpRemoteV2!.t || !dirtyFlags.tombstones || forceRefresh) &&
+            plan.pullTombstones
           : plan.pullTombstones;
         const effectivePullOsd = hasV2Checkpoint
-          ? (remoteV2!.o !== cpRemoteV2!.o && plan.pullOsd) ||
+          ? ((remoteV2!.o !== cpRemoteV2!.o || !dirtyFlags.osd || forceRefresh) && plan.pullOsd) ||
             (plan.osdRemoteCount > 0 && localOsd.length === 0)
           : plan.pullOsd;
         const effectivePullInbound = hasV2Checkpoint
-          ? (remoteV2!.in !== cpRemoteV2!.in && plan.pullInbound) || missingLocalInbound
+          ? ((remoteV2!.in !== cpRemoteV2!.in || !dirtyFlags.inbound || forceRefresh) &&
+              plan.pullInbound) ||
+            missingLocalInbound
           : plan.pullInbound || missingLocalInbound;
         const effectivePullOutbound = hasV2Checkpoint
-          ? (remoteV2!.out !== cpRemoteV2!.out && plan.pullOutbound) || missingLocalOutbound
+          ? ((remoteV2!.out !== cpRemoteV2!.out || !dirtyFlags.outbound || forceRefresh) &&
+              plan.pullOutbound) ||
+            missingLocalOutbound
           : plan.pullOutbound || missingLocalOutbound;
         const remoteMatsChanged =
           !checkpoint ||
           nextMaterialsDigest !== cpRemoteMaterialsDigest ||
+          !dirtyFlags.materials ||
+          forceRefresh ||
           missingLocalMaterials;
         const effectivePullMaterials =
           remoteMatsChanged &&
           nextMaterialsChunkCount > 0 &&
           (localMats.length === 0 || missingLocalMaterials || preMatDigest !== nextMaterialsDigest);
+
+        const activePrefKey = resolveEffectivePrefKey();
+        const shouldSyncPrefs =
+          activePrefKey !== 'default' &&
+          (forceRefresh ||
+            isDashboardLayoutDirty(activePrefKey) ||
+            prefSyncedForKey !== activePrefKey);
 
         const anyWorkNeeded =
           effectivePullUsers ||
@@ -5061,6 +5298,22 @@ export const FirestoreSyncService = {
 
         // Fast-path: Chỉ đồng bộ khi thực sự có khác biệt theo từng miền dữ liệu
         if (!anyWorkNeeded) {
+          let prefPulled = false;
+          let prefPushed = false;
+          if (shouldSyncPrefs) {
+            try {
+              const prefRes = await syncUserPreferenceDoc(fbUser, activePrefKey, {
+                forcePull: forceRefresh
+              });
+              prefPulled = prefRes.pulled;
+              prefPushed = prefRes.pushed;
+            } catch {
+              // không chặn luồng chính nếu tùy biến giao diện lỗi mạng tạm thời
+            }
+          } else {
+            attachUserPreferencesListener(activePrefKey);
+          }
+
           clearSyncedOutboxDomains({
             users: true,
             warehouses: true,
@@ -5118,7 +5371,7 @@ export const FirestoreSyncService = {
             lastSyncedAt: Date.now(),
             errorMessage: null
           });
-          return { ok: true, pulledChanges: false, pushedChanges: false };
+          return { ok: true, pulledChanges: prefPulled, pushedChanges: prefPushed };
         }
 
         // Chỉ kích hoạt trạng thái quay vòng biểu tượng tải khi thực sự có dữ liệu cần kéo hoặc đẩy
@@ -5220,7 +5473,11 @@ export const FirestoreSyncService = {
 
         const shouldPullInbound = !remoteV2
           ? plan.pullInbound || missingLocalInbound
-          : (postPullInDiff && (!hasV2Checkpoint || remoteV2.in !== cpRemoteV2!.in)) ||
+          : (postPullInDiff &&
+              (!hasV2Checkpoint ||
+                remoteV2.in !== cpRemoteV2!.in ||
+                !dirtyFlags.inbound ||
+                forceRefresh)) ||
             missingLocalInbound;
         const shouldPushInbound = !remoteV2
           ? dirtyFlags.inbound || !checkpointMatchesServer
@@ -5228,7 +5485,11 @@ export const FirestoreSyncService = {
 
         const shouldPullOutbound = !remoteV2
           ? plan.pullOutbound || missingLocalOutbound
-          : (postPullOutDiff && (!hasV2Checkpoint || remoteV2.out !== cpRemoteV2!.out)) ||
+          : (postPullOutDiff &&
+              (!hasV2Checkpoint ||
+                remoteV2.out !== cpRemoteV2!.out ||
+                !dirtyFlags.outbound ||
+                forceRefresh)) ||
             missingLocalOutbound;
         const shouldPushOutbound = !remoteV2
           ? dirtyFlags.outbound || !checkpointMatchesServer
@@ -5310,6 +5571,7 @@ export const FirestoreSyncService = {
           }
 
           const inEntriesToPull: CloudReceiptIndexEntry[] = [];
+          const authoritativeInCodes = new Set<string>();
           let inboundIndexChanged = false;
 
           for (const [code, entry] of Array.from(cloudInMap.entries())) {
@@ -5320,18 +5582,26 @@ export const FirestoreSyncService = {
             }
             if (!shouldPullInbound) continue;
             const localRcp = localInMap.get(code);
+            const isLocallyDirtyCode =
+              dirtyFlags.inbound && (dirtyInboundCodes.size === 0 || dirtyInboundCodes.has(code));
             const localRep = Number(localRcp?.itemsReplacedAt) || 0;
             const cloudRep = Number(entry.itemsReplacedAt) || 0;
             if (!localRcp) {
               inEntriesToPull.push(entry);
-            } else if (localRep > cloudRep) {
+            } else if (isLocallyDirtyCode && localRep > cloudRep) {
               continue;
+            } else if (!isLocallyDirtyCode && computeInboundReceiptDigest(localRcp) !== entry.digest) {
+              inEntriesToPull.push(entry);
+              authoritativeInCodes.add(code);
             } else if (
               cloudRep > localRep ||
               localRcp.items.length < entry.itemCount ||
               computeInboundReceiptDigest(localRcp) !== entry.digest
             ) {
               inEntriesToPull.push(entry);
+              if (cloudRep > localRep || !isLocallyDirtyCode) {
+                authoritativeInCodes.add(code);
+              }
             }
           }
 
@@ -5345,7 +5615,12 @@ export const FirestoreSyncService = {
             );
             const valid = pulled.filter((x): x is InboundReceipt => Boolean(x));
             if (valid.length > 0) {
-              StorageService.applyRemoteInboundReceipts(valid);
+              StorageService.applyRemoteInboundReceipts(
+                valid,
+                authoritativeInCodes.size > 0
+                  ? { authoritativeCodes: authoritativeInCodes }
+                  : undefined
+              );
               pulledChanges = true;
             }
           }
@@ -5370,7 +5645,7 @@ export const FirestoreSyncService = {
                 inboundsToPush.push({ code, rcp });
               }
             }
-          } else {
+          } else if (dirtyFlags.inbound || !hasV2Checkpoint) {
             for (const rcp of refreshedInbounds) {
               const code = normKey(rcp.receiptCode || rcp.id);
               const cloudEntry = cloudInMap.get(code);
@@ -5378,9 +5653,10 @@ export const FirestoreSyncService = {
               const cloudRep = Number(cloudEntry?.itemsReplacedAt) || 0;
               if (
                 !cloudEntry ||
-                localRep > cloudRep ||
-                (localRep === cloudRep && rcp.items.length > cloudEntry.itemCount) ||
-                computeInboundReceiptDigest(rcp) !== cloudEntry.digest
+                ((dirtyFlags.inbound || !hasV2Checkpoint) &&
+                  (localRep > cloudRep ||
+                    (localRep === cloudRep && rcp.items.length > cloudEntry.itemCount) ||
+                    computeInboundReceiptDigest(rcp) !== cloudEntry.digest))
               ) {
                 inboundsToPush.push({ code, rcp });
               }
@@ -5498,6 +5774,7 @@ export const FirestoreSyncService = {
           }
 
           const outEntriesToPull: CloudReceiptIndexEntry[] = [];
+          const authoritativeOutCodes = new Set<string>();
           let outboundIndexChanged = false;
 
           for (const [code, entry] of Array.from(cloudOutMap.entries())) {
@@ -5508,18 +5785,26 @@ export const FirestoreSyncService = {
             }
             if (!shouldPullOutbound) continue;
             const localRcp = localOutMap.get(code);
+            const isLocallyDirtyCode =
+              dirtyFlags.outbound && (dirtyOutboundCodes.size === 0 || dirtyOutboundCodes.has(code));
             const localRep = Number(localRcp?.itemsReplacedAt) || 0;
             const cloudRep = Number(entry.itemsReplacedAt) || 0;
             if (!localRcp) {
               outEntriesToPull.push(entry);
-            } else if (localRep > cloudRep) {
+            } else if (isLocallyDirtyCode && localRep > cloudRep) {
               continue;
+            } else if (!isLocallyDirtyCode && computeOutboundReceiptDigest(localRcp) !== entry.digest) {
+              outEntriesToPull.push(entry);
+              authoritativeOutCodes.add(code);
             } else if (
               cloudRep > localRep ||
               localRcp.items.length < entry.itemCount ||
               computeOutboundReceiptDigest(localRcp) !== entry.digest
             ) {
               outEntriesToPull.push(entry);
+              if (cloudRep > localRep || !isLocallyDirtyCode) {
+                authoritativeOutCodes.add(code);
+              }
             }
           }
 
@@ -5533,7 +5818,12 @@ export const FirestoreSyncService = {
             );
             const valid = pulled.filter((x): x is OutboundReceipt => Boolean(x));
             if (valid.length > 0) {
-              StorageService.applyRemoteOutboundReceipts(valid);
+              StorageService.applyRemoteOutboundReceipts(
+                valid,
+                authoritativeOutCodes.size > 0
+                  ? { authoritativeCodes: authoritativeOutCodes }
+                  : undefined
+              );
               pulledChanges = true;
             }
           }
@@ -5558,7 +5848,7 @@ export const FirestoreSyncService = {
                 outboundsToPush.push({ code, rcp });
               }
             }
-          } else {
+          } else if (dirtyFlags.outbound || !hasV2Checkpoint) {
             for (const rcp of refreshedOutbounds) {
               const code = normKey(rcp.issueCode || rcp.id);
               const cloudEntry = cloudOutMap.get(code);
@@ -5566,9 +5856,10 @@ export const FirestoreSyncService = {
               const cloudRep = Number(cloudEntry?.itemsReplacedAt) || 0;
               if (
                 !cloudEntry ||
-                localRep > cloudRep ||
-                (localRep === cloudRep && rcp.items.length > cloudEntry.itemCount) ||
-                computeOutboundReceiptDigest(rcp) !== cloudEntry.digest
+                ((dirtyFlags.outbound || !hasV2Checkpoint) &&
+                  (localRep > cloudRep ||
+                    (localRep === cloudRep && rcp.items.length > cloudEntry.itemCount) ||
+                    computeOutboundReceiptDigest(rcp) !== cloudEntry.digest))
               ) {
                 outboundsToPush.push({ code, rcp });
               }
@@ -5811,6 +6102,20 @@ export const FirestoreSyncService = {
           chunkDigests: { ...ramChunkDigests }
         });
         persistKnownExistingPaths(fbUser.uid);
+
+        if (shouldSyncPrefs) {
+          try {
+            const prefRes = await syncUserPreferenceDoc(fbUser, activePrefKey, {
+              forcePull: forceRefresh
+            });
+            if (prefRes.pulled) pulledChanges = true;
+            if (prefRes.pushed) pushedChanges = true;
+          } catch {
+            // không chặn đồng bộ dữ liệu chính nếu lưu tùy biến lỗi mạng tạm thời
+          }
+        } else {
+          attachUserPreferencesListener(activePrefKey);
+        }
 
         await StorageService.flush();
         if (myControlEpoch !== cloudControlEpoch || cloudConnectionPaused) {
@@ -6602,6 +6907,7 @@ export const FirestoreSyncService = {
         attachWorkspaceRealtimeListener();
         emitCloudState({ status: 'connected', errorMessage: null });
         this.watchActiveSession(userKey);
+        this.watchDashboardPreferences(userKey);
 
         return {
           handled: true,
@@ -7207,6 +7513,28 @@ export const FirestoreSyncService = {
 
   pushSingleOsdAttachment(osdId: string, pdf: OsdPdfAttachment): Promise<void> {
     return pushSingleOsdAttachment(osdId, pdf);
+  },
+
+  watchDashboardPreferences(rawUserKey?: string): void {
+    attachUserPreferencesListener(rawUserKey);
+  },
+
+  async syncDashboardPreferences(
+    rawUserKey?: string,
+    options?: { pushConfig?: DashboardLayoutConfig; forcePull?: boolean }
+  ): Promise<{ pulled: boolean; pushed: boolean }> {
+    const fbUser = auth.currentUser;
+    if (!fbUser || !fbUser.emailVerified || cloudConnectionPaused || isFirestoreCircuitOpen()) {
+      return { pulled: false, pushed: false };
+    }
+    try {
+      return await syncUserPreferenceDoc(fbUser, rawUserKey, options);
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        notifyFirestoreQuotaExceeded(300_000, err);
+      }
+      return { pulled: false, pushed: false };
+    }
   },
 
   async forcePushUsersOnlyToCloud(): Promise<{

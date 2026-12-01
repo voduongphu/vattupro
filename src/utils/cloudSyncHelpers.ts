@@ -30,8 +30,8 @@ function fnvPair(str: string): [number, number] {
 }
 
 function compactHashPair(sum1: number, sum2: number, xor1: number, count: number): string {
-  const combined = ((sum1 ^ xor1) >>> 0).toString(36);
-  return `${count}.${sum2.toString(36)}.${combined}`;
+  const packed = (BigInt(sum2 >>> 0) << 32n) | BigInt((sum1 ^ xor1) >>> 0);
+  return `${count}.${packed.toString(36)}`;
 }
 
 export function computeUsersDomainDigest(users: User[]): string {

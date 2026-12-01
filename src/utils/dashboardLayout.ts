@@ -1,10 +1,16 @@
-import {
+import type {
   InboundReceipt,
   InventoryStockRecord,
   OutboundReceipt,
+  User,
   Warehouse
-} from '../types/inventory';
-import { roundQty, sumInboundItems, sumOutboundItems } from './additiveMerge';
+} from '../types/inventory.ts';
+import {
+  canonicalUserSessionKey,
+  roundQty,
+  sumInboundItems,
+  sumOutboundItems
+} from './additiveMerge.ts';
 
 export type KpiWidgetId =
   | 'kpi_stock_weight'
@@ -27,6 +33,7 @@ export interface DashboardLayoutConfig {
   hiddenKpis: KpiWidgetId[];
   widgetOrder: MainWidgetId[];
   hiddenWidgets: MainWidgetId[];
+  updatedAt?: number;
 }
 
 export interface KpiWidgetMeta {
@@ -109,13 +116,20 @@ const PREFERRED_SPAN_MAP = new Map<MainWidgetId, 2 | 3>(
 );
 
 const STORAGE_KEY_PREFIX = 'vtp_dashboard_layout_v1_';
+const DIRTY_KEY_PREFIX = 'vtp_dashboard_layout_dirty_v1_';
+
+let activeDashboardPrefKey = 'default';
+const layoutChangeListeners = new Set<
+  (userKey: string, config: DashboardLayoutConfig) => void
+>();
 
 export function getDefaultDashboardLayout(): DashboardLayoutConfig {
   return {
     kpiOrder: [...ALL_KPI_IDS],
     hiddenKpis: KPI_WIDGET_CATALOG.filter((k) => k.defaultHidden).map((k) => k.id),
     widgetOrder: [...ALL_MAIN_WIDGET_IDS],
-    hiddenWidgets: MAIN_WIDGET_CATALOG.filter((w) => w.defaultHidden).map((w) => w.id)
+    hiddenWidgets: MAIN_WIDGET_CATALOG.filter((w) => w.defaultHidden).map((w) => w.id),
+    updatedAt: 0
   };
 }
 
@@ -164,6 +178,8 @@ export function sanitizeDashboardLayout(raw: unknown): DashboardLayoutConfig {
   const defaults = getDefaultDashboardLayout();
   if (!raw || typeof raw !== 'object') return defaults;
   const obj = raw as Record<string, unknown>;
+  const rawTs = Number(obj.updatedAt ?? obj.layoutUpdatedAt);
+  const updatedAt = Number.isFinite(rawTs) && rawTs >= 0 ? rawTs : 0;
 
   return {
     kpiOrder: sanitizeOrder(obj.kpiOrder, ALL_KPI_IDS),
@@ -175,8 +191,136 @@ export function sanitizeDashboardLayout(raw: unknown): DashboardLayoutConfig {
     hiddenWidgets:
       obj.hiddenWidgets !== undefined
         ? sanitizeHidden(obj.hiddenWidgets, ALL_MAIN_WIDGET_IDS)
-        : defaults.hiddenWidgets
+        : defaults.hiddenWidgets,
+    updatedAt
   };
+}
+
+export function normalizeDashboardPrefKey(userKey?: string | null): string {
+  const raw = String(userKey || '').trim();
+  if (!raw) return 'default';
+  const canon = canonicalUserSessionKey(raw);
+  return (canon || raw).trim().toLowerCase() || 'default';
+}
+
+export function resolveDashboardPrefKey(
+  user?: Pick<User, 'id' | 'username' | 'email'> | string | null
+): string {
+  if (!user) return 'default';
+  if (typeof user === 'string') return normalizeDashboardPrefKey(user);
+  const canon = canonicalUserSessionKey(user);
+  if (canon) return canon.trim().toLowerCase();
+  const fallback = String(user.email || user.username || user.id || 'default').trim().toLowerCase();
+  return fallback || 'default';
+}
+
+export function setActiveDashboardPrefKey(key: string): void {
+  activeDashboardPrefKey = normalizeDashboardPrefKey(key);
+}
+
+export function getActiveDashboardPrefKey(): string {
+  return activeDashboardPrefKey;
+}
+
+export function areDashboardLayoutContentsEqual(
+  a: DashboardLayoutConfig,
+  b: DashboardLayoutConfig
+): boolean {
+  const sa = sanitizeDashboardLayout(a);
+  const sb = sanitizeDashboardLayout(b);
+  return (
+    sa.kpiOrder.join(',') === sb.kpiOrder.join(',') &&
+    sa.hiddenKpis.join(',') === sb.hiddenKpis.join(',') &&
+    sa.widgetOrder.join(',') === sb.widgetOrder.join(',') &&
+    sa.hiddenWidgets.join(',') === sb.hiddenWidgets.join(',')
+  );
+}
+
+export function isDefaultDashboardLayout(config: DashboardLayoutConfig): boolean {
+  return areDashboardLayoutContentsEqual(config, getDefaultDashboardLayout());
+}
+
+export function markDashboardLayoutDirty(userKey?: string, dirty = true): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const key = `${DIRTY_KEY_PREFIX}${normalizeDashboardPrefKey(userKey)}`;
+    if (dirty) {
+      window.localStorage.setItem(key, '1');
+    } else {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function isDashboardLayoutDirty(userKey?: string): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    const key = `${DIRTY_KEY_PREFIX}${normalizeDashboardPrefKey(userKey)}`;
+    return window.localStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeDashboardLayoutChanges(
+  listener: (userKey: string, config: DashboardLayoutConfig) => void
+): () => void {
+  layoutChangeListeners.add(listener);
+  return () => {
+    layoutChangeListeners.delete(listener);
+  };
+}
+
+export function notifyDashboardLayoutChanged(
+  userKey: string,
+  config: DashboardLayoutConfig
+): void {
+  const normKeyStr = normalizeDashboardPrefKey(userKey);
+  const cleanConfig = sanitizeDashboardLayout(config);
+  layoutChangeListeners.forEach((cb) => {
+    try {
+      cb(normKeyStr, cleanConfig);
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+export function mergeDashboardLayoutConfigs(
+  localRaw: DashboardLayoutConfig,
+  remoteRaw: DashboardLayoutConfig,
+  options?: { localDirty?: boolean }
+): { merged: DashboardLayoutConfig; winner: 'local' | 'remote' | 'equal' } {
+  const local = sanitizeDashboardLayout(localRaw);
+  const remote = sanitizeDashboardLayout(remoteRaw);
+  const localTs = Number(local.updatedAt) || 0;
+  const remoteTs = Number(remote.updatedAt) || 0;
+
+  if (remoteTs > localTs) {
+    return { merged: remote, winner: 'remote' };
+  }
+  if (localTs > remoteTs) {
+    return { merged: local, winner: 'local' };
+  }
+
+  if (areDashboardLayoutContentsEqual(local, remote)) {
+    return { merged: remoteTs >= localTs ? remote : local, winner: 'equal' };
+  }
+
+  const localIsDefault = isDefaultDashboardLayout(local);
+  const remoteIsDefault = isDefaultDashboardLayout(remote);
+  if (!remoteIsDefault && localIsDefault && !options?.localDirty) {
+    return { merged: remote, winner: 'remote' };
+  }
+  if (!localIsDefault && remoteIsDefault) {
+    return { merged: local, winner: 'local' };
+  }
+  if (options?.localDirty) {
+    return { merged: local, winner: 'local' };
+  }
+  return { merged: remote, winner: 'remote' };
 }
 
 export function loadDashboardLayout(userKey?: string): DashboardLayoutConfig {
@@ -184,13 +328,102 @@ export function loadDashboardLayout(userKey?: string): DashboardLayoutConfig {
     return getDefaultDashboardLayout();
   }
   try {
-    const key = `${STORAGE_KEY_PREFIX}${(userKey || 'default').trim().toLowerCase()}`;
+    const norm = normalizeDashboardPrefKey(userKey);
+    const key = `${STORAGE_KEY_PREFIX}${norm}`;
     const raw = window.localStorage.getItem(key);
-    if (!raw) return getDefaultDashboardLayout();
-    return sanitizeDashboardLayout(JSON.parse(raw));
+    if (raw) {
+      return sanitizeDashboardLayout(JSON.parse(raw));
+    }
+    const rawFallbackKey = `${STORAGE_KEY_PREFIX}${(userKey || 'default').trim().toLowerCase()}`;
+    if (rawFallbackKey !== key) {
+      const legacyRaw = window.localStorage.getItem(rawFallbackKey);
+      if (legacyRaw) {
+        return sanitizeDashboardLayout(JSON.parse(legacyRaw));
+      }
+    }
+    return getDefaultDashboardLayout();
   } catch {
     return getDefaultDashboardLayout();
   }
+}
+
+export function loadDashboardLayoutForUser(
+  user?: Pick<User, 'id' | 'username' | 'email'> | null
+): {
+  config: DashboardLayoutConfig;
+  canonicalKey: string;
+  migratedFromLegacy: boolean;
+} {
+  const canonicalKey = resolveDashboardPrefKey(user);
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return {
+      config: getDefaultDashboardLayout(),
+      canonicalKey,
+      migratedFromLegacy: false
+    };
+  }
+
+  const canonicalStorageKey = `${STORAGE_KEY_PREFIX}${canonicalKey}`;
+  let currentConfig = getDefaultDashboardLayout();
+  let hasCanonicalRaw = false;
+
+  try {
+    const rawCanonical = window.localStorage.getItem(canonicalStorageKey);
+    if (rawCanonical) {
+      hasCanonicalRaw = true;
+      currentConfig = sanitizeDashboardLayout(JSON.parse(rawCanonical));
+    }
+  } catch {
+    // ignore parse error
+  }
+
+  // Upgrade existing canonical config that had no updatedAt before sync was added
+  if (hasCanonicalRaw && (Number(currentConfig.updatedAt) || 0) === 0 && !isDefaultDashboardLayout(currentConfig)) {
+    const upgraded: DashboardLayoutConfig = {
+      ...currentConfig,
+      updatedAt: Date.now()
+    };
+    saveDashboardLayout(upgraded, canonicalKey);
+    markDashboardLayoutDirty(canonicalKey, true);
+    return { config: upgraded, canonicalKey, migratedFromLegacy: true };
+  }
+
+  // Check legacy per-user localStorage keys (e.g. currentUser.id or username) when canonical is missing/default
+  if (user && (!hasCanonicalRaw || ((Number(currentConfig.updatedAt) || 0) === 0 && isDefaultDashboardLayout(currentConfig)))) {
+    const candidateSuffixes = Array.from(
+      new Set(
+        [user.id, user.username, user.email, `${user.id || ''}`, `${user.username || ''}`]
+          .map((s) => String(s || '').trim().toLowerCase())
+          .filter((s) => Boolean(s) && s !== canonicalKey)
+      )
+    );
+    for (let i = 0; i < candidateSuffixes.length; i++) {
+      try {
+        const legacyRaw = window.localStorage.getItem(`${STORAGE_KEY_PREFIX}${candidateSuffixes[i]}`);
+        if (!legacyRaw) continue;
+        const parsedLegacy = sanitizeDashboardLayout(JSON.parse(legacyRaw));
+        if (!isDefaultDashboardLayout(parsedLegacy) || !hasCanonicalRaw) {
+          const migrated: DashboardLayoutConfig = {
+            ...parsedLegacy,
+            updatedAt: Number(parsedLegacy.updatedAt) > 0 ? parsedLegacy.updatedAt : Date.now()
+          };
+          saveDashboardLayout(migrated, canonicalKey);
+          if (!isDefaultDashboardLayout(migrated)) {
+            markDashboardLayoutDirty(canonicalKey, true);
+          }
+          return { config: migrated, canonicalKey, migratedFromLegacy: true };
+        }
+      } catch {
+        // ignore invalid legacy payload
+      }
+    }
+  }
+
+  return {
+    config: currentConfig,
+    canonicalKey,
+    migratedFromLegacy: false
+  };
 }
 
 export function saveDashboardLayout(
@@ -199,11 +432,48 @@ export function saveDashboardLayout(
 ): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    const key = `${STORAGE_KEY_PREFIX}${(userKey || 'default').trim().toLowerCase()}`;
-    window.localStorage.setItem(key, JSON.stringify(config));
+    const clean = sanitizeDashboardLayout(config);
+    const norm = normalizeDashboardPrefKey(userKey);
+    const key = `${STORAGE_KEY_PREFIX}${norm}`;
+    window.localStorage.setItem(key, JSON.stringify(clean));
   } catch {
     // Ignore storage quota errors cleanly
   }
+}
+
+export function applyRemoteDashboardLayout(
+  userKey: string,
+  remoteRaw: unknown
+): { changed: boolean; merged: DashboardLayoutConfig; needsPushLocal: boolean } {
+  const normKeyStr = normalizeDashboardPrefKey(userKey);
+  const local = loadDashboardLayout(normKeyStr);
+  const localDirty = isDashboardLayoutDirty(normKeyStr);
+  const remote = sanitizeDashboardLayout(remoteRaw);
+  const { merged, winner } = mergeDashboardLayoutConfigs(local, remote, { localDirty });
+
+  const localDiffersFromMerged =
+    !areDashboardLayoutContentsEqual(local, merged) ||
+    (Number(local.updatedAt) || 0) !== (Number(merged.updatedAt) || 0);
+
+  if (winner === 'remote' && localDiffersFromMerged) {
+    saveDashboardLayout(merged, normKeyStr);
+    markDashboardLayoutDirty(normKeyStr, false);
+    notifyDashboardLayoutChanged(normKeyStr, merged);
+    return { changed: true, merged, needsPushLocal: false };
+  }
+
+  if (winner === 'local' || localDirty) {
+    const remoteDiffers =
+      !areDashboardLayoutContentsEqual(local, remote) ||
+      (Number(local.updatedAt) || 0) > (Number(remote.updatedAt) || 0);
+    if (!remoteDiffers && localDirty) {
+      markDashboardLayoutDirty(normKeyStr, false);
+    }
+    return { changed: false, merged: local, needsPushLocal: remoteDiffers };
+  }
+
+  markDashboardLayoutDirty(normKeyStr, false);
+  return { changed: false, merged, needsPushLocal: false };
 }
 
 export function reorderIds<T extends string>(

@@ -38,6 +38,13 @@ import {
   canonicalUserSessionKey
 } from '../utils/additiveMerge.ts';
 import {
+  type DashboardLayoutConfig,
+  areDashboardLayoutContentsEqual,
+  mergeDashboardLayoutConfigs,
+  normalizeDashboardPrefKey,
+  sanitizeDashboardLayout
+} from '../utils/dashboardLayout.ts';
+import {
   generateMaterialCodesWithGemini,
   GeminiMaterialCodeError
 } from './geminiMaterialCode.ts';
@@ -78,6 +85,7 @@ export interface ServerStore {
   revokedTokens: Record<string, number>;
   sessionRevokedBefore: Record<string, number>;
   forceLogoutMeta: Record<string, { at: string; deviceLabel?: string }>;
+  dashboardPreferences: Record<string, DashboardLayoutConfig>;
 }
 
 export interface SessionValidationResult {
@@ -236,7 +244,8 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
     activeSessions: {},
     revokedTokens: {},
     sessionRevokedBefore: {},
-    forceLogoutMeta: {}
+    forceLogoutMeta: {},
+    dashboardPreferences: {}
   };
 
   let cachedMaterialsDigestRev = -1;
@@ -382,6 +391,22 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
               }
             }
           }
+          if (parsed.dashboardPreferences && typeof parsed.dashboardPreferences === 'object') {
+            for (const [rawPrefKey, rawPrefVal] of Object.entries(
+              parsed.dashboardPreferences as Record<string, unknown>
+            )) {
+              const prefKey = normalizeDashboardPrefKey(rawPrefKey);
+              if (!prefKey) continue;
+              const incomingPref = sanitizeDashboardLayout(rawPrefVal);
+              const existingPref = store.dashboardPreferences[prefKey];
+              if (!existingPref) {
+                store.dashboardPreferences[prefKey] = incomingPref;
+              } else {
+                const { merged } = mergeDashboardLayoutConfigs(existingPref, incomingPref);
+                store.dashboardPreferences[prefKey] = merged;
+              }
+            }
+          }
         }
       }
     } catch (err) {
@@ -524,7 +549,8 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
         activeSessions: store.activeSessions,
         revokedTokens: store.revokedTokens,
         sessionRevokedBefore: store.sessionRevokedBefore,
-        forceLogoutMeta: store.forceLogoutMeta
+        forceLogoutMeta: store.forceLogoutMeta,
+        dashboardPreferences: store.dashboardPreferences
       });
       await fsp.writeFile(metaFile, payload, 'utf8');
     } catch (err) {
@@ -1588,6 +1614,7 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
       tombstones: store.tombstones,
       osd: store.osd || [],
       osdRevision: store.osdRevision || 1,
+      dashboardPreferences: store.dashboardPreferences || {},
       inboundManifest,
       outboundManifest
     });
@@ -1682,6 +1709,30 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
       }
     }
 
+    if (req.body?.dashboardPreferences && typeof req.body.dashboardPreferences === 'object') {
+      for (const [rawPrefKey, rawPrefVal] of Object.entries(
+        req.body.dashboardPreferences as Record<string, unknown>
+      )) {
+        const prefKey = normalizeDashboardPrefKey(rawPrefKey);
+        if (!prefKey) continue;
+        const incomingPref = sanitizeDashboardLayout(rawPrefVal);
+        const existingPref = store.dashboardPreferences[prefKey];
+        if (!existingPref) {
+          store.dashboardPreferences[prefKey] = incomingPref;
+          anyChanged = true;
+        } else {
+          const { merged } = mergeDashboardLayoutConfigs(existingPref, incomingPref);
+          if (
+            !areDashboardLayoutContentsEqual(existingPref, merged) ||
+            (Number(existingPref.updatedAt) || 0) !== (Number(merged.updatedAt) || 0)
+          ) {
+            store.dashboardPreferences[prefKey] = merged;
+            anyChanged = true;
+          }
+        }
+      }
+    }
+
     if (anyChanged) {
       store.serverRevision++;
       scheduleSaveMeta();
@@ -1696,7 +1747,8 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
       users: store.users,
       warehouses: store.warehouses,
       tombstones: store.tombstones,
-      osd: store.osd || []
+      osd: store.osd || [],
+      dashboardPreferences: store.dashboardPreferences || {}
     });
   });
 

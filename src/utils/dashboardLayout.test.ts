@@ -3,12 +3,19 @@ import assert from 'node:assert/strict';
 import {
   KPI_WIDGET_CATALOG,
   MAIN_WIDGET_CATALOG,
+  applyRemoteDashboardLayout,
   buildMonthlyInOutTrend,
   buildWarehouseStockBreakdown,
   computeWidgetRowSpans,
   getDefaultDashboardLayout,
+  isDashboardLayoutDirty,
+  loadDashboardLayout,
+  loadDashboardLayoutForUser,
+  markDashboardLayoutDirty,
+  mergeDashboardLayoutConfigs,
   moveIdByStep,
   reorderIds,
+  resolveDashboardPrefKey,
   sanitizeDashboardLayout,
   toggleHiddenId
 } from './dashboardLayout';
@@ -245,5 +252,82 @@ describe('dashboardLayout', () => {
     assert.equal(breakdown[0].inboundQty, 30);
     assert.equal(breakdown[0].outboundQty, 10);
     assert.equal(breakdown[1].warehouseId, 'w2');
+  });
+
+  it('resolves canonical user key consistently and merges desktop/mobile layout updates by timestamp', () => {
+    const desktopUser = { id: 'u-admin-desktop', username: 'Võ Dương Phú', email: 'VoDuongPhu@gmail.com' };
+    const mobileUser = { id: 'u-admin-mobile', username: 'Phu VD', email: 'voduongphu@gmail.com' };
+    assert.equal(resolveDashboardPrefKey(desktopUser), 'voduongphu@gmail.com');
+    assert.equal(resolveDashboardPrefKey(mobileUser), 'voduongphu@gmail.com');
+
+    const mobileDefault = getDefaultDashboardLayout();
+    const desktopCustomized = sanitizeDashboardLayout({
+      ...getDefaultDashboardLayout(),
+      hiddenKpis: ['kpi_osd_open'], // showed kpi_inbound_total & kpi_outbound_total
+      updatedAt: 20000
+    });
+
+    const mergeRes = mergeDashboardLayoutConfigs(mobileDefault, desktopCustomized, { localDirty: false });
+    assert.equal(mergeRes.winner, 'remote');
+    assert.equal(mergeRes.merged.hiddenKpis.includes('kpi_inbound_total'), false);
+    assert.equal(mergeRes.merged.hiddenKpis.includes('kpi_outbound_total'), false);
+  });
+
+  it('migrates legacy id-keyed non-default layout and applies remote layout updates via localStorage mock', () => {
+    const store = new Map<string, string>();
+    const prevWindow = (globalThis as any).window;
+    (globalThis as any).window = {
+      localStorage: {
+        getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        }
+      }
+    };
+
+    try {
+      const legacyUser = { id: 'user-admin-01', username: 'AdminLocal', email: 'admin@test.com' };
+      const customLayout = sanitizeDashboardLayout({
+        ...getDefaultDashboardLayout(),
+        hiddenKpis: ['kpi_osd_open']
+      });
+      // Legacy storage written under user.id without updatedAt
+      store.set('vtp_dashboard_layout_v1_user-admin-01', JSON.stringify(customLayout));
+
+      const migrated = loadDashboardLayoutForUser(legacyUser);
+      assert.equal(migrated.canonicalKey, 'admin@test.com');
+      assert.equal(migrated.migratedFromLegacy, true);
+      assert.ok((migrated.config.updatedAt || 0) > 0);
+      assert.equal(isDashboardLayoutDirty('admin@test.com'), true);
+      assert.equal(migrated.config.hiddenKpis.includes('kpi_inbound_total'), false);
+
+      // Remote newer layout overrides local and clears dirty flag
+      const newerRemote = sanitizeDashboardLayout({
+        ...getDefaultDashboardLayout(),
+        hiddenKpis: [],
+        updatedAt: (migrated.config.updatedAt || 0) + 5000
+      });
+      const remoteApply = applyRemoteDashboardLayout('admin@test.com', newerRemote);
+      assert.equal(remoteApply.changed, true);
+      assert.equal(remoteApply.needsPushLocal, false);
+      assert.equal(isDashboardLayoutDirty('admin@test.com'), false);
+      assert.deepEqual(loadDashboardLayout('admin@test.com').hiddenKpis, []);
+
+      // Older remote never clobbers dirty newer local edit
+      markDashboardLayoutDirty('admin@test.com', true);
+      const olderRemote = sanitizeDashboardLayout({
+        ...getDefaultDashboardLayout(),
+        hiddenKpis: ['kpi_inbound_total', 'kpi_outbound_total', 'kpi_osd_open'],
+        updatedAt: 100
+      });
+      const keepLocal = applyRemoteDashboardLayout('admin@test.com', olderRemote);
+      assert.equal(keepLocal.changed, false);
+      assert.equal(keepLocal.needsPushLocal, true);
+    } finally {
+      (globalThis as any).window = prevWindow;
+    }
   });
 });
