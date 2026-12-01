@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo, useDeferredValue, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useDeferredValue, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { useAuth } from '../../context/AuthContext';
 import {
   OutboundReceipt,
@@ -61,6 +62,13 @@ import {
   getCurrentUserIdentifier
 } from '../../utils/voucherAudit';
 import {
+  applySuggestedPackageToOutboundRow,
+  buildStockPackageIndex,
+  countAvailablePackagesForRow,
+  findAvailablePackagesForMaterial,
+  type PackageSuggestionItem
+} from '../../utils/outboundPackageSuggest';
+import {
   ArrowUpRight,
   Plus,
   FileSpreadsheet,
@@ -84,7 +92,9 @@ import {
   ClipboardPaste,
   Clock,
   Sparkles,
-  Loader2
+  Loader2,
+  ChevronDown,
+  MapPin
 } from 'lucide-react';
 
 export type ReceiptSortField = 'date' | 'code';
@@ -247,6 +257,68 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
   const pasteNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Gợi ý Số kiện (Package No.) còn tồn kho theo Mã/Tên vật tư trên từng dòng phiếu xuất
+  const [activePkgDropdown, setActivePkgDropdown] = useState<{
+    rowIdx: number;
+    filterByQuery: boolean;
+  } | null>(null);
+  const [highlightedPkgIdx, setHighlightedPkgIdx] = useState(0);
+  const activePkgInputRef = useRef<HTMLInputElement | null>(null);
+  const pkgDropdownPortalRef = useRef<HTMLDivElement | null>(null);
+
+  const closePackageDropdown = useCallback(() => {
+    setActivePkgDropdown(null);
+    setHighlightedPkgIdx(0);
+    activePkgInputRef.current = null;
+  }, []);
+
+  const positionPackageDropdown = useCallback(() => {
+    const inputEl = activePkgInputRef.current;
+    const portalEl = pkgDropdownPortalRef.current;
+    if (!inputEl || !portalEl) return;
+
+    const rect = inputEl.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 8;
+    const width = Math.min(460, Math.max(290, vw - margin * 2));
+    const left = Math.max(margin, Math.min(rect.left, vw - width - margin));
+
+    const spaceBelow = vh - rect.bottom - margin;
+    const spaceAbove = rect.top - margin;
+    const preferredMaxH = 320;
+    const openUpward = spaceBelow < 220 && spaceAbove > spaceBelow;
+
+    portalEl.style.left = `${Math.round(left)}px`;
+    portalEl.style.width = `${Math.round(width)}px`;
+
+    if (openUpward) {
+      const maxH = Math.max(160, Math.min(preferredMaxH, spaceAbove - 4));
+      portalEl.style.top = 'auto';
+      portalEl.style.bottom = `${Math.round(vh - rect.top + 4)}px`;
+      portalEl.style.maxHeight = `${Math.round(maxH)}px`;
+    } else {
+      const maxH = Math.max(160, Math.min(preferredMaxH, spaceBelow - 4));
+      portalEl.style.bottom = 'auto';
+      portalEl.style.top = `${Math.round(rect.bottom + 4)}px`;
+      portalEl.style.maxHeight = `${Math.round(maxH)}px`;
+    }
+  }, []);
+
+  const openPackageDropdown = useCallback(
+    (rowIdx: number, inputEl: HTMLInputElement | null, filterByQuery = false) => {
+      activePkgInputRef.current = inputEl;
+      setHighlightedPkgIdx(0);
+      setActivePkgDropdown((prev) => {
+        if (prev && prev.rowIdx === rowIdx && prev.filterByQuery === filterByQuery) {
+          return prev;
+        }
+        return { rowIdx, filterByQuery };
+      });
+    },
+    []
+  );
+
   // Trạng thái AI phân tích tạo mã vật tư thông minh (8-20 ký tự)
   const [aiGeneratingRowIds, setAiGeneratingRowIds] = useState<Set<string>>(new Set());
   const [isBatchGeneratingAiCodes, setIsBatchGeneratingAiCodes] = useState(false);
@@ -267,6 +339,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
   useEffect(() => {
     if (!isCreateModalOpen) {
       clearAllPendingAiCodeTasks();
+      closePackageDropdown();
       setPasteNotice(null);
       if (pasteNoticeTimerRef.current) {
         clearTimeout(pasteNoticeTimerRef.current);
@@ -419,6 +492,75 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
 
     return { stockByCodeMap: byCode, stockByNameMap: byName };
   }, [stockRecords, selectedWarehouseId]);
+
+  const stockPackageIndex = useMemo(
+    () => buildStockPackageIndex(stockRecords),
+    [stockRecords]
+  );
+
+  const activePkgRow =
+    activePkgDropdown !== null ? formItems[activePkgDropdown.rowIdx] || null : null;
+
+  const activePkgSuggestions = useMemo<PackageSuggestionItem[]>(() => {
+    if (!isCreateModalOpen || !activePkgDropdown || !activePkgRow) return [];
+    return findAvailablePackagesForMaterial({
+      index: stockPackageIndex,
+      materialCode: activePkgRow.materialCode,
+      materialName: activePkgRow.materialName,
+      selectedWarehouseId,
+      packageQuery:
+        activePkgRow.packageNo && activePkgRow.packageNo !== 'N/A'
+          ? activePkgRow.packageNo
+          : '',
+      filterByQuery: activePkgDropdown.filterByQuery,
+      formItems,
+      currentRowIndex: activePkgDropdown.rowIdx,
+      currentRow: activePkgRow,
+      limit: 60
+    });
+  }, [
+    isCreateModalOpen,
+    activePkgDropdown,
+    activePkgRow,
+    stockPackageIndex,
+    selectedWarehouseId,
+    formItems
+  ]);
+
+  useLayoutEffect(() => {
+    if (!activePkgDropdown || !isCreateModalOpen) return;
+    positionPackageDropdown();
+  }, [activePkgDropdown, isCreateModalOpen, activePkgSuggestions.length, positionPackageDropdown]);
+
+  useEffect(() => {
+    if (!activePkgDropdown || !isCreateModalOpen) return;
+
+    const handleReposition = () => {
+      positionPackageDropdown();
+    };
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (activePkgInputRef.current?.contains(target)) return;
+      if (pkgDropdownPortalRef.current?.contains(target)) return;
+      closePackageDropdown();
+    };
+
+    window.addEventListener('scroll', handleReposition, true);
+    window.addEventListener('resize', handleReposition);
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    return () => {
+      window.removeEventListener('scroll', handleReposition, true);
+      window.removeEventListener('resize', handleReposition);
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+    };
+  }, [activePkgDropdown, isCreateModalOpen, positionPackageDropdown, closePackageDropdown]);
+
+  useEffect(() => {
+    if (highlightedPkgIdx >= activePkgSuggestions.length) {
+      setHighlightedPkgIdx(0);
+    }
+  }, [activePkgSuggestions.length, highlightedPkgIdx]);
 
   const generateNextPxkCode = (
     existingList: OutboundReceipt[],
@@ -1164,17 +1306,45 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
         }
         cancelRowAiCodeTask(prevRow.id);
         const found = materialMap.get(nextCode.toLowerCase());
+        const stockHit = stockByCodeMap.get(nextCode.toLowerCase());
+        const pkgMatches = nextCode
+          ? findAvailablePackagesForMaterial({
+              index: stockPackageIndex,
+              materialCode: nextCode,
+              selectedWarehouseId,
+              limit: 2
+            })
+          : [];
+
         if (found) {
           copy[idx].materialName = found.name;
           copy[idx].unit = found.unit;
-          if (found.packageNo && found.packageNo !== 'N/A' && (!copy[idx].packageNo || copy[idx].packageNo === 'N/A')) {
-            copy[idx].packageNo = found.packageNo;
-          }
           if (found.category) copy[idx].category = found.category;
           if (found.drawingNo && found.drawingNo !== 'N/A') copy[idx].drawingNo = found.drawingNo;
           if (found.unitWeightKg && copy[idx].quantity) {
             copy[idx].weightKg = Math.round(found.unitWeightKg * roundQty(copy[idx].quantity) * 100) / 100;
           }
+        } else if (stockHit) {
+          copy[idx].materialName = stockHit.materialName;
+          copy[idx].unit = stockHit.unit;
+          if (stockHit.category) copy[idx].category = stockHit.category;
+          if (stockHit.drawingNo && stockHit.drawingNo !== 'N/A') copy[idx].drawingNo = stockHit.drawingNo;
+        }
+
+        // Chỉ tự động điền Số kiện khi có đúng 1 kiện còn tồn; nếu có nhiều kiện thì để người dùng chọn đúng kiện
+        if (pkgMatches.length === 1 && pkgMatches[0].inSelectedWarehouse) {
+          copy[idx] = applySuggestedPackageToOutboundRow(
+            copy[idx],
+            pkgMatches[0].stock,
+            pkgMatches[0].remainingQty
+          );
+        } else if (
+          pkgMatches.length === 0 &&
+          found?.packageNo &&
+          found.packageNo !== 'N/A' &&
+          (!copy[idx].packageNo || copy[idx].packageNo === 'N/A')
+        ) {
+          copy[idx].packageNo = found.packageNo;
         }
       }
 
@@ -1192,10 +1362,20 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
           if (stockByName) {
             copy[idx].materialCode = stockByName.materialCode;
             if (!copy[idx].unit.trim() && stockByName.unit) copy[idx].unit = stockByName.unit;
-            if ((!copy[idx].packageNo || copy[idx].packageNo === 'N/A') && stockByName.packageNo && stockByName.packageNo !== 'N/A') {
-              copy[idx].packageNo = stockByName.packageNo;
-            }
-            if ((!copy[idx].drawingNo || copy[idx].drawingNo === 'N/A') && stockByName.drawingNo) {
+            const pkgMatches = findAvailablePackagesForMaterial({
+              index: stockPackageIndex,
+              materialCode: stockByName.materialCode,
+              materialName: stockByName.materialName,
+              selectedWarehouseId,
+              limit: 2
+            });
+            if (pkgMatches.length === 1 && pkgMatches[0].inSelectedWarehouse) {
+              copy[idx] = applySuggestedPackageToOutboundRow(
+                copy[idx],
+                pkgMatches[0].stock,
+                pkgMatches[0].remainingQty
+              );
+            } else if ((!copy[idx].drawingNo || copy[idx].drawingNo === 'N/A') && stockByName.drawingNo) {
               copy[idx].drawingNo = stockByName.drawingNo;
             }
             aiAutoCodedRowIdsRef.current.delete(prevRow.id);
@@ -1203,11 +1383,31 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
           } else if (catByName) {
             copy[idx].materialCode = catByName.code;
             if (!copy[idx].unit.trim() && catByName.unit) copy[idx].unit = catByName.unit;
-            if ((!copy[idx].packageNo || copy[idx].packageNo === 'N/A') && catByName.packageNo && catByName.packageNo !== 'N/A') {
-              copy[idx].packageNo = catByName.packageNo;
-            }
-            if ((!copy[idx].drawingNo || copy[idx].drawingNo === 'N/A') && catByName.drawingNo) {
-              copy[idx].drawingNo = catByName.drawingNo;
+            const pkgMatches = findAvailablePackagesForMaterial({
+              index: stockPackageIndex,
+              materialCode: catByName.code,
+              materialName: catByName.name,
+              selectedWarehouseId,
+              limit: 2
+            });
+            if (pkgMatches.length === 1 && pkgMatches[0].inSelectedWarehouse) {
+              copy[idx] = applySuggestedPackageToOutboundRow(
+                copy[idx],
+                pkgMatches[0].stock,
+                pkgMatches[0].remainingQty
+              );
+            } else {
+              if (
+                pkgMatches.length === 0 &&
+                (!copy[idx].packageNo || copy[idx].packageNo === 'N/A') &&
+                catByName.packageNo &&
+                catByName.packageNo !== 'N/A'
+              ) {
+                copy[idx].packageNo = catByName.packageNo;
+              }
+              if ((!copy[idx].drawingNo || copy[idx].drawingNo === 'N/A') && catByName.drawingNo) {
+                copy[idx].drawingNo = catByName.drawingNo;
+              }
             }
             aiAutoCodedRowIdsRef.current.delete(prevRow.id);
             cancelRowAiCodeTask(prevRow.id);
@@ -1245,6 +1445,37 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
     if (rowIdForAi) {
       scheduleRowAiMaterialCode(rowIdForAi, nameForAi);
     }
+  };
+
+  const handleSelectSuggestedPackage = (rowIdx: number, suggestion: PackageSuggestionItem) => {
+    const targetRow = formItemsRef.current[rowIdx];
+    if (targetRow && suggestion.stock.materialCode) {
+      aiAutoCodedRowIdsRef.current.delete(targetRow.id);
+      cancelRowAiCodeTask(targetRow.id);
+    }
+
+    setFormItems((prev) => {
+      const copy = [...prev];
+      const prevRow = prev[rowIdx];
+      if (!prevRow) return prev;
+      copy[rowIdx] = applySuggestedPackageToOutboundRow(
+        prevRow,
+        suggestion.stock,
+        suggestion.remainingQty
+      );
+      return copy;
+    });
+
+    if (
+      !suggestion.inSelectedWarehouse &&
+      suggestion.stock.warehouseId &&
+      (!selectedWarehouseId || formItemsRef.current.length <= 1)
+    ) {
+      setSelectedWarehouseId(suggestion.stock.warehouseId);
+    }
+
+    setFormError('');
+    closePackageDropdown();
   };
 
   const showPasteNotice = (message: string) => {
@@ -3274,13 +3505,13 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                 )}
 
                 <div className="border border-slate-200 rounded-xl overflow-x-auto">
-                  <table className="w-full text-left text-xs min-w-[1520px]">
+                  <table className="w-full text-left text-xs min-w-[1560px]">
                     <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
                       <tr>
                         <th className="p-2 w-11 text-center">STT</th>
                         <th className="p-2 min-w-[220px]">Mã vật tư</th>
                         <th className="p-2 min-w-[300px]">Tên vật tư (*)</th>
-                        <th className="p-2 min-w-[170px]">Số kiện (Package No.)</th>
+                        <th className="p-2 min-w-[205px]">Số kiện (Package No.)</th>
                         <th className="p-2 min-w-[165px]">Mã lô</th>
                         <th className="p-2 min-w-[160px]">Bản vẽ</th>
                         <th className="p-2 min-w-[130px] text-right">Số lượng (cây/tấm)</th>
@@ -3362,16 +3593,129 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                               )}
                             </td>
                             <td className="p-2">
-                              <input
-                                type="text"
-                                value={item.packageNo && item.packageNo !== 'N/A' ? item.packageNo : ''}
-                                onChange={(e) =>
-                                  updateItemRow(realIdx, 'packageNo', e.target.value)
-                                }
-                                onPaste={(e) => handleItemCellPaste(e, realIdx, 'packageNo')}
-                                placeholder="PKG-01/15..."
-                                className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-mono outline-none text-xs focus:border-blue-500"
-                              />
+                              {(() => {
+                                const pkgCountInfo = countAvailablePackagesForRow(
+                                  stockPackageIndex,
+                                  item.materialCode,
+                                  item.materialName,
+                                  selectedWarehouseId
+                                );
+                                const isThisRowOpen = activePkgDropdown?.rowIdx === realIdx;
+                                const pkgPlaceholder =
+                                  pkgCountInfo.count > 1
+                                    ? `Chọn kiện (${pkgCountInfo.count} tồn)...`
+                                    : pkgCountInfo.count === 1
+                                      ? '1 kiện còn tồn...'
+                                      : 'PKG-01/15...';
+                                return (
+                                  <div className="relative flex items-center">
+                                    <input
+                                      type="text"
+                                      value={
+                                        item.packageNo && item.packageNo !== 'N/A'
+                                          ? item.packageNo
+                                          : ''
+                                      }
+                                      onFocus={(e) =>
+                                        openPackageDropdown(realIdx, e.currentTarget, false)
+                                      }
+                                      onClick={(e) =>
+                                        openPackageDropdown(realIdx, e.currentTarget, false)
+                                      }
+                                      onChange={(e) => {
+                                        updateItemRow(realIdx, 'packageNo', e.target.value);
+                                        openPackageDropdown(realIdx, e.currentTarget, true);
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (!isThisRowOpen) {
+                                          if (e.key === 'ArrowDown') {
+                                            e.preventDefault();
+                                            openPackageDropdown(realIdx, e.currentTarget, false);
+                                          }
+                                          return;
+                                        }
+                                        if (e.key === 'ArrowDown') {
+                                          e.preventDefault();
+                                          if (activePkgSuggestions.length > 0) {
+                                            setHighlightedPkgIdx(
+                                              (prev) => (prev + 1) % activePkgSuggestions.length
+                                            );
+                                          }
+                                        } else if (e.key === 'ArrowUp') {
+                                          e.preventDefault();
+                                          if (activePkgSuggestions.length > 0) {
+                                            setHighlightedPkgIdx(
+                                              (prev) =>
+                                                (prev - 1 + activePkgSuggestions.length) %
+                                                activePkgSuggestions.length
+                                            );
+                                          }
+                                        } else if (
+                                          e.key === 'Enter' &&
+                                          activePkgSuggestions.length > 0
+                                        ) {
+                                          e.preventDefault();
+                                          const chosen =
+                                            activePkgSuggestions[highlightedPkgIdx] ||
+                                            activePkgSuggestions[0];
+                                          if (chosen) {
+                                            handleSelectSuggestedPackage(realIdx, chosen);
+                                          }
+                                        } else if (e.key === 'Escape') {
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                          closePackageDropdown();
+                                        } else if (e.key === 'Tab') {
+                                          closePackageDropdown();
+                                        }
+                                      }}
+                                      onPaste={(e) => handleItemCellPaste(e, realIdx, 'packageNo')}
+                                      placeholder={pkgPlaceholder}
+                                      autoComplete="off"
+                                      className={`w-full pl-2 py-1 bg-white border rounded font-mono outline-none text-xs transition ${
+                                        pkgCountInfo.count > 0 ? 'pr-12' : 'pr-2'
+                                      } ${
+                                        isThisRowOpen
+                                          ? 'border-blue-500 ring-2 ring-blue-500/20'
+                                          : pkgCountInfo.count > 1 &&
+                                              (!item.packageNo || item.packageNo === 'N/A')
+                                            ? 'border-emerald-400 bg-emerald-50/30 focus:border-blue-500'
+                                            : 'border-slate-200 focus:border-blue-500'
+                                      }`}
+                                    />
+                                    {pkgCountInfo.count > 0 && (
+                                      <button
+                                        type="button"
+                                        tabIndex={-1}
+                                        onMouseDown={(e) => e.preventDefault()}
+                                        onClick={(e) => {
+                                          const inputEl = e.currentTarget
+                                            .previousElementSibling as HTMLInputElement | null;
+                                          if (isThisRowOpen) {
+                                            closePackageDropdown();
+                                          } else {
+                                            inputEl?.focus();
+                                            openPackageDropdown(realIdx, inputEl, false);
+                                          }
+                                        }}
+                                        title={`Có ${pkgCountInfo.count} kiện còn tồn kho cho vật tư này — Bấm để chọn kiện`}
+                                        className={`absolute right-1 top-1/2 -translate-y-1/2 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold transition cursor-pointer ${
+                                          pkgCountInfo.inSelectedWarehouse
+                                            ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200'
+                                            : 'bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200'
+                                        }`}
+                                      >
+                                        <span>{pkgCountInfo.count}</span>
+                                        <ChevronDown
+                                          className={`w-3 h-3 transition-transform ${
+                                            isThisRowOpen ? 'rotate-180' : ''
+                                          }`}
+                                        />
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </td>
                             <td className="p-2">
                               <input
@@ -3537,6 +3881,196 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
               </div>
             </form>
           </div>
+
+          {activePkgDropdown &&
+            activePkgRow &&
+            typeof document !== 'undefined' &&
+            createPortal(
+              <div
+                ref={pkgDropdownPortalRef}
+                role="listbox"
+                aria-label="Gợi ý kiện hàng còn tồn kho"
+                onMouseDown={(e) => e.preventDefault()}
+                className="fixed z-[90] bg-white rounded-xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden"
+              >
+                <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Package className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span className="text-[11px] font-bold text-slate-800 truncate">
+                      Kiện còn tồn kho
+                    </span>
+                    {activePkgSuggestions.length > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px] font-bold shrink-0">
+                        {activePkgSuggestions.length} kiện
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {activePkgDropdown.filterByQuery && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setActivePkgDropdown((prev) =>
+                            prev ? { ...prev, filterByQuery: false } : null
+                          )
+                        }
+                        className="text-[10px] font-semibold text-blue-600 hover:text-blue-800 cursor-pointer"
+                      >
+                        Hiện tất cả
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={closePackageDropdown}
+                      className="p-0.5 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                      aria-label="Đóng danh sách gợi ý kiện"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {!activePkgRow.materialCode.trim() && !activePkgRow.materialName.trim() ? (
+                  <div className="p-4 text-center text-xs text-slate-500">
+                    Nhập <strong>Mã vật tư</strong> hoặc <strong>Tên vật tư</strong> ở cột bên trái để hệ thống tự gợi ý các kiện còn tồn kho.
+                  </div>
+                ) : activePkgSuggestions.length === 0 ? (
+                  <div className="p-4 text-center space-y-1.5">
+                    <div className="text-xs font-semibold text-slate-700">
+                      {activePkgDropdown.filterByQuery
+                        ? 'Không tìm thấy kiện nào khớp từ khóa đang gõ.'
+                        : 'Không tìm thấy kiện nào còn tồn kho cho vật tư này.'}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {activePkgDropdown.filterByQuery
+                        ? 'Bạn có thể bấm "Hiện tất cả" để xem toàn bộ các kiện còn tồn của vật tư.'
+                        : 'Bạn vẫn có thể tự nhập Số kiện thủ công hoặc kiểm tra lại Kho xuất / Mã vật tư.'}
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    {!activePkgSuggestions[0].inSelectedWarehouse && (
+                      <div className="px-3 py-1.5 bg-amber-50 border-b border-amber-200 text-[11px] text-amber-800 flex items-center gap-1.5 shrink-0">
+                        <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>
+                          Kho xuất hiện tại chưa có tồn vật tư này — đang hiển thị kiện còn tồn ở kho khác.
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="overflow-y-auto overscroll-contain divide-y divide-slate-100 flex-1 min-h-0">
+                      {activePkgSuggestions.map((sug, sIdx) => {
+                        const st = sug.stock;
+                        const pkgDisplay =
+                          st.packageNo && st.packageNo !== 'N/A'
+                            ? st.packageNo
+                            : 'Chưa gắn số kiện (N/A)';
+                        const isHighlighted = sIdx === highlightedPkgIdx;
+
+                        return (
+                          <button
+                            key={st.id}
+                            type="button"
+                            role="option"
+                            aria-selected={sug.isCurrentRowMatch}
+                            onMouseEnter={() => setHighlightedPkgIdx(sIdx)}
+                            onClick={() =>
+                              handleSelectSuggestedPackage(activePkgDropdown.rowIdx, sug)
+                            }
+                            className={`w-full text-left px-3 py-2 transition flex items-start justify-between gap-2.5 cursor-pointer ${
+                              isHighlighted
+                                ? 'bg-blue-50/90'
+                                : sug.isCurrentRowMatch
+                                  ? 'bg-emerald-50/60 hover:bg-blue-50/70'
+                                  : 'bg-white hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className="font-mono font-bold text-xs text-slate-900"
+                                  data-user-content="true"
+                                >
+                                  {pkgDisplay}
+                                </span>
+                                {sug.isCurrentRowMatch && (
+                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                    <Check className="w-2.5 h-2.5" />
+                                    <span>Đang chọn</span>
+                                  </span>
+                                )}
+                                {!sug.inSelectedWarehouse && (
+                                  <span
+                                    className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold truncate max-w-[140px]"
+                                    data-user-content="true"
+                                  >
+                                    {st.warehouseName}
+                                  </span>
+                                )}
+                              </div>
+
+                              {st.packageName && (
+                                <div
+                                  className="text-[11px] text-slate-600 truncate"
+                                  data-user-content="true"
+                                >
+                                  {st.packageName}
+                                </div>
+                              )}
+
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] font-mono text-slate-500">
+                                {st.packingListNo && st.packingListNo !== 'N/A' && (
+                                  <span>
+                                    PL: <strong className="text-blue-700">{st.packingListNo}</strong>
+                                  </span>
+                                )}
+                                {st.shipment && st.shipment !== 'N/A' && (
+                                  <span>Sh: {st.shipment}</span>
+                                )}
+                                {st.drawingNo && st.drawingNo !== 'N/A' && (
+                                  <span>BV: {st.drawingNo}</span>
+                                )}
+                                {st.storageLocation && (
+                                  <span className="inline-flex items-center gap-0.5 text-slate-600">
+                                    <MapPin className="w-2.5 h-2.5 text-slate-400" />
+                                    <span data-user-content="true">{st.storageLocation}</span>
+                                  </span>
+                                )}
+                              </div>
+
+                              {sug.allocatedInOtherRowsQty > 0 && (
+                                <div className="text-[10px] text-amber-700 font-medium">
+                                  Đã chọn trên dòng khác trong phiếu:{' '}
+                                  {sug.allocatedInOtherRowsQty.toLocaleString('vi-VN')} {st.unit}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="text-right shrink-0 font-mono">
+                              <div
+                                className={`text-xs font-extrabold tabular-nums ${
+                                  sug.remainingQty > 0 ? 'text-emerald-700' : 'text-rose-600'
+                                }`}
+                              >
+                                {sug.remainingQty.toLocaleString('vi-VN')} {st.unit}
+                              </div>
+                              <div className="text-[10px] text-slate-500 tabular-nums">
+                                {sug.remainingWeightKg.toLocaleString('vi-VN')} kg
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-200 text-[10px] text-slate-500 shrink-0">
+                      Chọn kiện để tự động đồng bộ Số kiện, Packing List, Shipment &amp; Bản vẽ xuất kho.
+                    </div>
+                  </>
+                )}
+              </div>,
+              document.body
+            )}
         </div>
       )}
 
