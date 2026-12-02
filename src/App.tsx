@@ -303,6 +303,7 @@ const MainLayout: React.FC = () => {
       <StickyTableHeadersController />
       <Navbar
         onOpenMobileMenu={() => setIsMobileMenuOpen(true)}
+        onOpenQuickSearch={() => setIsQuickSearchOpen(true)}
       />
 
       {/* Cảnh báo rõ ràng trên thiết bị mới khi hệ thống vừa tự động đăng xuất tài khoản ở thiết bị khác */}

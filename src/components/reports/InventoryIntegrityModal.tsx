@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -16,8 +16,7 @@ import {
 } from 'lucide-react';
 import { InventoryStockRecord, User } from '../../types/inventory';
 import { StorageService } from '../../services/storage';
-import { SyncService, type SyncTransferProgress } from '../../services/syncService';
-import { formatSyncProgressPair } from '../../utils/cloudSyncHelpers';
+import { SyncService } from '../../services/syncService';
 import { exportToExcel } from '../../services/excelService';
 import { useAuth } from '../../context/AuthContext';
 import { ModalCloseButton, ModalGuard } from '../../context/ModalContext';
@@ -90,15 +89,7 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
   );
   const [showConfirmPanel, setShowConfirmPanel] = useState(false);
   const [showVoucherWarnings, setShowVoucherWarnings] = useState(false);
-  const [isSyncingCloud, setIsSyncingCloud] = useState(false);
-  const [syncProgress, setSyncProgress] = useState<SyncTransferProgress>(() =>
-    SyncService.getSyncProgress()
-  );
   const [isApplyingBalance, setIsApplyingBalance] = useState(false);
-  const [syncNotice, setSyncNotice] = useState<{
-    type: 'success' | 'warning' | 'error';
-    message: string;
-  } | null>(null);
   const [successResult, setSuccessResult] = useState<{
     inboundCodes: string[];
     outboundCodes: string[];
@@ -112,10 +103,6 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const userClearedSelectionRef = useRef(false);
   const prevOpenRef = useRef(false);
-
-  useEffect(() => {
-    return SyncService.subscribeSyncProgress(setSyncProgress);
-  }, []);
 
   const canReconcile =
     isAdmin ||
@@ -183,51 +170,6 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
     return map;
   }, [integrityReport]);
 
-  const handleManualCloudSync = useCallback(async (silent = false) => {
-    if (isSyncingCloud) return;
-    setIsSyncingCloud(true);
-    if (!silent) {
-      setSyncNotice(null);
-    }
-    try {
-      const res = await SyncService.syncNow({ forceManifestRefresh: true });
-      if (!silent) {
-        if (res.success && res.cloudSynced) {
-          setSyncNotice({
-            type: 'success',
-            message: res.pulledChanges
-              ? 'Đã đồng bộ dữ liệu tồn kho mới nhất từ Cloud Firestore.'
-              : 'Dữ liệu kiểm kê đang đồng bộ mới nhất với Cloud Firestore.'
-          });
-        } else if (res.isOffline) {
-          setSyncNotice({
-            type: 'warning',
-            message: 'Thiết bị đang ngoại tuyến. Đang hiển thị dữ liệu lưu cục bộ trên máy.'
-          });
-        } else if (res.paused) {
-          setSyncNotice({
-            type: 'warning',
-            message: res.message || 'Kết nối Cloud đang tạm dừng.'
-          });
-        } else if (!res.success) {
-          setSyncNotice({
-            type: 'warning',
-            message: res.message || 'Chưa thể đồng bộ với Cloud Firestore.'
-          });
-        }
-      }
-    } catch (err: any) {
-      if (!silent) {
-        setSyncNotice({
-          type: 'error',
-          message: err?.message || 'Không thể đồng bộ dữ liệu với Cloud Firestore.'
-        });
-      }
-    } finally {
-      setIsSyncingCloud(false);
-    }
-  }, [isSyncingCloud]);
-
   // Reset modal state on open + trigger fresh background sync so mobile devices see latest cloud stock
   useEffect(() => {
     const justOpened = isOpen && !prevOpenRef.current;
@@ -238,7 +180,6 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
     setSearchQuery('');
     setShowConfirmPanel(false);
     setSuccessResult(null);
-    setSyncNotice(null);
     setCurrentPage(1);
     setAdjustmentDate(new Date().toISOString().slice(0, 10));
 
@@ -284,7 +225,7 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
       !cloudState.connectionPaused &&
       !cloudState.quotaExceeded;
     if (canAutoPull) {
-      void handleManualCloudSync(true);
+      void SyncService.syncNow({ forceManifestRefresh: true }).catch(() => {});
     }
   }, [isOpen]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -564,7 +505,7 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
         if (!cloudSynced) {
           syncDetail =
             syncRes.message ||
-            'Đã lưu trên thiết bị này. Vui lòng bấm "Đồng bộ Cloud" khi trực tuyến.';
+            'Đã lưu trên thiết bị này. Dữ liệu sẽ tự động đồng bộ lên Cloud khi trực tuyến.';
         }
       } catch (err: any) {
         cloudSynced = false;
@@ -705,37 +646,6 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => void handleManualCloudSync(false)}
-              disabled={isSyncingCloud}
-              title={
-                isSyncingCloud
-                  ? `Đang đồng bộ Cloud (${formatSyncProgressPair(syncProgress)})`
-                  : 'Đồng bộ dữ liệu mới nhất với Cloud Firestore'
-              }
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold shadow-2xs transition cursor-pointer disabled:opacity-60 min-h-[38px]"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${isSyncingCloud ? 'animate-spin text-blue-600' : 'text-slate-600'}`}
-              />
-              {isSyncingCloud ? (
-                <>
-                  <span className="sm:hidden font-mono tabular-nums text-[10px] font-bold text-blue-700 leading-none">
-                    {formatSyncProgressPair(syncProgress)}
-                  </span>
-                  <span className="hidden sm:inline-flex items-center gap-1.5">
-                    <span>Đang đồng bộ...</span>
-                    <span className="font-mono tabular-nums text-[11px] font-bold px-1.5 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200/80 leading-none">
-                      {formatSyncProgressPair(syncProgress)}
-                    </span>
-                  </span>
-                </>
-              ) : (
-                <span className="hidden sm:inline">Đồng bộ Cloud</span>
-              )}
-            </button>
-
-            <button
-              type="button"
               onClick={handleExportAuditExcel}
               title="Xuất danh sách kiểm tra toàn vẹn ra Excel"
               className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-semibold shadow-xs transition cursor-pointer min-h-[38px]"
@@ -754,34 +664,6 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
           className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y bg-slate-50/40"
         >
           <div className="p-3 sm:p-5 space-y-3 sm:space-y-4">
-            {/* Sync Status / Feedback Banner */}
-            {syncNotice && (
-              <div
-                className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs ${
-                  syncNotice.type === 'success'
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                    : syncNotice.type === 'warning'
-                      ? 'border-amber-200 bg-amber-50 text-amber-900'
-                      : 'border-rose-200 bg-rose-50 text-rose-900'
-                }`}
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  {syncNotice.type === 'success' ? (
-                    <Cloud className="w-4 h-4 text-emerald-600 shrink-0" />
-                  ) : (
-                    <CloudOff className="w-4 h-4 text-amber-600 shrink-0" />
-                  )}
-                  <span>{syncNotice.message}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSyncNotice(null)}
-                  className="font-semibold text-[11px] shrink-0 opacity-75 hover:opacity-100 cursor-pointer"
-                >
-                  Ẩn
-                </button>
-              </div>
-            )}
 
             {/* KPI Summary Cards */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5">
@@ -942,20 +824,10 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
                       <span>Đã đồng bộ ngay lên Cloud Firestore.</span>
                     </span>
                   ) : (
-                    <>
-                      <span className="inline-flex items-center gap-1 text-amber-800 font-medium">
-                        <CloudOff className="w-3.5 h-3.5 shrink-0" />
-                        <span>{successResult.syncDetail}</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void handleManualCloudSync(false)}
-                        disabled={isSyncingCloud}
-                        className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold text-[11px] cursor-pointer"
-                      >
-                        Đồng bộ ngay
-                      </button>
-                    </>
+                    <span className="inline-flex items-center gap-1 text-amber-800 font-medium">
+                      <CloudOff className="w-3.5 h-3.5 shrink-0" />
+                      <span>{successResult.syncDetail}</span>
+                    </span>
                   )}
                 </div>
               </div>
