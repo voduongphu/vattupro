@@ -320,14 +320,19 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu, onOpenQuickSea
                     <CloudUpload className="w-4 h-4 text-blue-400 shrink-0" />
                   )}
                   {busy ? (
-                    <span className="inline-flex flex-col items-center justify-center font-mono tabular-nums leading-none">
-                      <span className="text-[9px] sm:text-[9.5px] font-bold text-emerald-100 pb-[1.5px]">
-                        {currentSizeLabel}
+                    <>
+                      <span className="inline-flex sm:hidden landscape:hidden flex-col items-center justify-center font-mono tabular-nums leading-none">
+                        <span className="text-[9px] font-bold text-emerald-100 pb-[1.5px]">
+                          {currentSizeLabel}
+                        </span>
+                        <span className="w-full border-t border-emerald-300/40 pt-[1.5px] text-center text-[8px] font-medium text-emerald-200/85">
+                          {expectedSizeLabel}
+                        </span>
                       </span>
-                      <span className="w-full border-t border-emerald-300/40 pt-[1.5px] text-center text-[8px] sm:text-[8.5px] font-medium text-emerald-200/85">
-                        {expectedSizeLabel}
+                      <span className="hidden sm:inline landscape:inline font-mono tabular-nums text-[10.5px] font-bold px-1.5 py-0.5 rounded-md bg-white/10 text-emerald-100 leading-none">
+                        {syncRatioLabel}
                       </span>
-                    </span>
+                    </>
                   ) : (
                     <span className="hidden sm:inline">
                       {isSparkPaused
