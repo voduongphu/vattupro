@@ -18,18 +18,16 @@ import {
   LogIn,
   ChevronDown,
   Menu,
-  X,
-  Search
+  X
 } from 'lucide-react';
 import { LoginModal } from '../auth/LoginModal';
 import { useLanguage, LanguageSwitcher } from '../../context/LanguageContext';
 
 interface NavbarProps {
   onOpenMobileMenu?: () => void;
-  onOpenQuickSearch?: () => void;
 }
 
-export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu, onOpenQuickSearch }) => {
+export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu }) => {
   const {
     currentUser,
     cloudState,
@@ -223,23 +221,8 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu, onOpenQuickSea
             </div>
           </div>
 
-          {/* Right: Quick Search + Language Switcher + Unified Cloud Sync + User Account */}
+          {/* Right: Language Switcher + Unified Cloud Sync + User Account */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 whitespace-nowrap">
-            {onOpenQuickSearch && currentUser && (
-              <button
-                type="button"
-                onClick={onOpenQuickSearch}
-                title={t('quickSearchBtnTooltip')}
-                className="min-h-[40px] flex items-center gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700/90 border border-slate-700/80 text-slate-200 hover:text-white text-xs font-medium transition shrink-0 cursor-pointer"
-              >
-                <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <span className="hidden lg:inline">{t('quickSearchBtnLabel')}</span>
-                <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-slate-900/90 border border-slate-600/80 text-[10px] font-mono text-slate-300 leading-none">
-                  Ctrl+K
-                </kbd>
-              </button>
-            )}
-
             {/* Nút chuyển đổi ngôn ngữ Tiếng Anh / Tiếng Việt trong ứng dụng */}
             <LanguageSwitcher variant="dark" showLabel={true} />
 
@@ -261,6 +244,13 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu, onOpenQuickSea
               );
               const hasError = cloudState.status === 'error' || isAutoPaused;
               const connected = cloudState.status === 'connected' && !isPaused && !hasError;
+              const currentBytes = Math.max(0, Number(syncProgress.totalBytes) || 0);
+              const expectedBytes = Math.max(
+                currentBytes,
+                Number(syncProgress.expectedTotalBytes) || 0
+              );
+              const currentSizeLabel = formatSyncByteSize(currentBytes);
+              const expectedSizeLabel = formatSyncByteSize(expectedBytes);
               const syncRatioLabel = formatSyncProgressPair(syncProgress);
               const downloadSizeLabel = formatSyncByteSize(syncProgress.downloadedBytes);
               const uploadSizeLabel = formatSyncByteSize(syncProgress.uploadedBytes);
@@ -285,8 +275,8 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu, onOpenQuickSea
                                 ? `${t('cloudSyncedTooltip')} (${cloudState.cloudEmail || displayEmail})`
                                 : t('cloudConnectTooltip')
                   }
-                  className={`min-h-[40px] min-w-[40px] flex items-center justify-center py-1.5 rounded-xl text-xs font-semibold border transition disabled:opacity-75 shrink-0 ${
-                    busy ? 'gap-1 sm:gap-1.5 px-2 sm:px-3.5' : 'gap-1.5 px-2.5 sm:px-3.5'
+                  className={`min-h-[40px] min-w-[40px] flex items-center justify-center py-1 rounded-xl text-xs font-semibold border transition disabled:opacity-75 shrink-0 ${
+                    busy ? 'gap-1.5 px-2 sm:px-2.5' : 'gap-1.5 px-2.5 sm:px-3.5'
                   } ${
                     isManualPaused
                       ? 'text-amber-200 hover:text-white bg-slate-800/95 hover:bg-slate-700/95 border-amber-500/65 shadow-xs'
@@ -313,17 +303,14 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu, onOpenQuickSea
                     <CloudUpload className="w-4 h-4 text-blue-400 shrink-0" />
                   )}
                   {busy ? (
-                    <>
-                      <span className="sm:hidden font-mono tabular-nums text-[10px] font-bold text-emerald-100 leading-none">
-                        {syncRatioLabel}
+                    <span className="inline-flex flex-col items-center justify-center font-mono tabular-nums leading-none">
+                      <span className="text-[9px] sm:text-[9.5px] font-bold text-emerald-100 pb-[1.5px]">
+                        {currentSizeLabel}
                       </span>
-                      <span className="hidden sm:inline-flex items-center gap-1.5">
-                        <span>{t('syncing')}</span>
-                        <span className="font-mono tabular-nums text-[11px] font-bold px-1.5 py-0.5 rounded-md bg-white/10 text-emerald-100 leading-none">
-                          {syncRatioLabel}
-                        </span>
+                      <span className="w-full border-t border-emerald-300/40 pt-[1.5px] text-center text-[8px] sm:text-[8.5px] font-medium text-emerald-200/85">
+                        {expectedSizeLabel}
                       </span>
-                    </>
+                    </span>
                   ) : (
                     <span className="hidden sm:inline">
                       {isSparkPaused
