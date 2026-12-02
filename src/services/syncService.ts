@@ -264,6 +264,18 @@ let pendingInvalidation: SessionInvalidationInfo | null = null;
 
 const syncStateListeners = new Set<(syncing: boolean) => void>();
 const localTransferTracker = createSyncTransferTracker({ throttleMs: 80 });
+let localSyncPhaseSeq = 0;
+
+async function runTrackedLocalPhase<T>(phaseKey: string, fn: () => Promise<T>): Promise<T> {
+  const startBytes = localTransferTracker.getTransferredBytes();
+  try {
+    return await fn();
+  } finally {
+    const actualDelta = Math.max(0, localTransferTracker.getTransferredBytes() - startBytes);
+    localTransferTracker.setPhaseExpected(phaseKey, actualDelta);
+  }
+}
+
 const sessionInvalidatedListeners = new Set<(info: SessionInvalidationInfo) => void>();
 const networkStatusListeners = new Set<(online: boolean) => void>();
 const osdUpdateListeners = new Set<(osdList: OsdReceipt[]) => void>();
@@ -1264,8 +1276,12 @@ async function reconcileLocalServerOnly(options?: {
   onWorkDetected?: () => void;
 }): Promise<boolean> {
   let pulledChanges = false;
+  const passPrefix = `loc${++localSyncPhaseSeq}`;
   const tokenBeforeManifest = getStoredUnifiedSession()?.session.sessionToken || '';
-  const manifest = await fetchJson<ServerManifest>(`/api/sync/manifest?t=${Date.now()}`);
+  localTransferTracker.setPhaseExpected(`${passPrefix}_manifest`, 2048);
+  const manifest = await runTrackedLocalPhase(`${passPrefix}_manifest`, () =>
+    fetchJson<ServerManifest>(`/api/sync/manifest?t=${Date.now()}`)
+  );
 
   if (
     authTransitionCount === 0 &&
@@ -1329,8 +1345,8 @@ async function reconcileLocalServerOnly(options?: {
   const localTombstones = StorageService.getTombstones();
   computeMetaDigest(localUsers, localWhs, localTombstones, StorageService.getOsdReceipts());
 
+  let metaBodyStr: string | null = null;
   if (metaDirty || hasDirtyLocalPref) {
-    options?.onWorkDetected?.();
     const localPrefPayload: Record<string, DashboardLayoutConfig> | undefined =
       hasDirtyLocalPref
         ? {
@@ -1339,25 +1355,126 @@ async function reconcileLocalServerOnly(options?: {
             ).config
           }
         : undefined;
-    const metaRes = await fetchJson<{
-      serverRevision: number;
-      users: User[];
-      warehouses: Warehouse[];
-      tombstones: TombstoneMap;
-      osd?: OsdReceipt[];
-      dashboardPreferences?: Record<string, DashboardLayoutConfig>;
-    }>('/api/sync/meta', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        clientId: CLIENT_ID,
-        users: localUsers,
-        warehouses: localWhs,
-        tombstones: localTombstones,
-        osd: StorageService.getOsdReceipts(),
-        dashboardPreferences: localPrefPayload
-      })
+    metaBodyStr = JSON.stringify({
+      clientId: CLIENT_ID,
+      users: localUsers,
+      warehouses: localWhs,
+      tombstones: localTombstones,
+      osd: StorageService.getOsdReceipts(),
+      dashboardPreferences: localPrefPayload
     });
+    localTransferTracker.setPhaseExpected(
+      `${passPrefix}_meta`,
+      Math.max(512, estimateUtf8ByteLength(metaBodyStr) * 2)
+    );
+  }
+
+  const localInbounds = StorageService.getInboundReceipts();
+  const localInMap = new Map<string, InboundReceipt>();
+  for (let i = 0; i < localInbounds.length; i++) {
+    localInMap.set(normKey(localInbounds[i].receiptCode || localInbounds[i].id), localInbounds[i]);
+  }
+
+  const inboundCodesToPull: string[] = [];
+  const serverInMap = new Map<string, ManifestReceiptEntry>();
+  let inboundPullItemEstimate = 0;
+  for (let i = 0; i < manifest.inboundManifest.length; i++) {
+    const entry = manifest.inboundManifest[i];
+    serverInMap.set(entry.code, entry);
+    const localRcp = localInMap.get(entry.code);
+    const localRep = Number(localRcp?.itemsReplacedAt) || 0;
+    const srvRep = Number(entry.itemsReplacedAt) || 0;
+    if (!localRcp) {
+      inboundCodesToPull.push(entry.code);
+      inboundPullItemEstimate += Math.max(1, Number(entry.itemCount) || 1);
+    } else if (localRep > srvRep) {
+      continue;
+    } else if (
+      srvRep > localRep ||
+      localRcp.items.length < entry.itemCount ||
+      computeInboundReceiptDigest(localRcp) !== entry.digest
+    ) {
+      inboundCodesToPull.push(entry.code);
+      inboundPullItemEstimate += Math.max(1, Number(entry.itemCount) || 1);
+    }
+  }
+  if (inboundCodesToPull.length > 0) {
+    localTransferTracker.setPhaseExpected(
+      `${passPrefix}_in_pull`,
+      Math.max(512, inboundPullItemEstimate * 260 + inboundCodesToPull.length * 160)
+    );
+  }
+
+  const localOutbounds = StorageService.getOutboundReceipts();
+  const localOutMap = new Map<string, OutboundReceipt>();
+  for (let i = 0; i < localOutbounds.length; i++) {
+    localOutMap.set(normKey(localOutbounds[i].issueCode || localOutbounds[i].id), localOutbounds[i]);
+  }
+
+  const outboundCodesToPull: string[] = [];
+  const serverOutMap = new Map<string, ManifestReceiptEntry>();
+  let outboundPullItemEstimate = 0;
+  for (let i = 0; i < manifest.outboundManifest.length; i++) {
+    const entry = manifest.outboundManifest[i];
+    serverOutMap.set(entry.code, entry);
+    const localRcp = localOutMap.get(entry.code);
+    const localRep = Number(localRcp?.itemsReplacedAt) || 0;
+    const srvRep = Number(entry.itemsReplacedAt) || 0;
+    if (!localRcp) {
+      outboundCodesToPull.push(entry.code);
+      outboundPullItemEstimate += Math.max(1, Number(entry.itemCount) || 1);
+    } else if (localRep > srvRep) {
+      continue;
+    } else if (
+      srvRep > localRep ||
+      localRcp.items.length < entry.itemCount ||
+      computeOutboundReceiptDigest(localRcp) !== entry.digest
+    ) {
+      outboundCodesToPull.push(entry.code);
+      outboundPullItemEstimate += Math.max(1, Number(entry.itemCount) || 1);
+    }
+  }
+  if (outboundCodesToPull.length > 0) {
+    localTransferTracker.setPhaseExpected(
+      `${passPrefix}_out_pull`,
+      Math.max(512, outboundPullItemEstimate * 260 + outboundCodesToPull.length * 160)
+    );
+  }
+
+  const currentMatsSnapshot = StorageService.getMaterials();
+  const prePullMatDigestSnapshot = computeMaterialsDigest(currentMatsSnapshot);
+  const willPullMaterials =
+    manifest.materialsCount > 0 &&
+    (currentMatsSnapshot.length === 0 || prePullMatDigestSnapshot !== manifest.materialsDigest);
+  if (willPullMaterials) {
+    localTransferTracker.setPhaseExpected(
+      `${passPrefix}_mat_pull`,
+      Math.max(512, manifest.materialsCount * 240)
+    );
+  }
+  if (materialsDirty) {
+    localTransferTracker.setPhaseExpected(
+      `${passPrefix}_mat_push`,
+      Math.max(512, currentMatsSnapshot.length * 240)
+    );
+  }
+
+  if (metaBodyStr !== null) {
+    options?.onWorkDetected?.();
+    const metaRes = await runTrackedLocalPhase(`${passPrefix}_meta`, () =>
+      fetchJson<{
+        serverRevision: number;
+        users: User[];
+        warehouses: Warehouse[];
+        tombstones: TombstoneMap;
+        osd?: OsdReceipt[];
+        dashboardPreferences?: Record<string, DashboardLayoutConfig>;
+      }>('/api/sync/meta', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: metaBodyStr!
+      })
+    );
     StorageService.applyRemoteMeta({
       users: metaRes.users,
       warehouses: metaRes.warehouses,
@@ -1378,69 +1495,19 @@ async function reconcileLocalServerOnly(options?: {
     lastKnownServerRev = Math.max(lastKnownServerRev, metaRes.serverRevision);
   }
 
-  const localInbounds = StorageService.getInboundReceipts();
-  const localInMap = new Map<string, InboundReceipt>();
-  for (let i = 0; i < localInbounds.length; i++) {
-    localInMap.set(normKey(localInbounds[i].receiptCode || localInbounds[i].id), localInbounds[i]);
-  }
-
-  const inboundCodesToPull: string[] = [];
-  const serverInMap = new Map<string, ManifestReceiptEntry>();
-  for (let i = 0; i < manifest.inboundManifest.length; i++) {
-    const entry = manifest.inboundManifest[i];
-    serverInMap.set(entry.code, entry);
-    const localRcp = localInMap.get(entry.code);
-    const localRep = Number(localRcp?.itemsReplacedAt) || 0;
-    const srvRep = Number(entry.itemsReplacedAt) || 0;
-    if (!localRcp) {
-      inboundCodesToPull.push(entry.code);
-    } else if (localRep > srvRep) {
-      continue;
-    } else if (
-      srvRep > localRep ||
-      localRcp.items.length < entry.itemCount ||
-      computeInboundReceiptDigest(localRcp) !== entry.digest
-    ) {
-      inboundCodesToPull.push(entry.code);
-    }
-  }
-
   if (inboundCodesToPull.length > 0) {
     options?.onWorkDetected?.();
-    await pullMissingReceipts('inbound', inboundCodesToPull);
+    await runTrackedLocalPhase(`${passPrefix}_in_pull`, () =>
+      pullMissingReceipts('inbound', inboundCodesToPull)
+    );
     pulledChanges = true;
-  }
-
-  const localOutbounds = StorageService.getOutboundReceipts();
-  const localOutMap = new Map<string, OutboundReceipt>();
-  for (let i = 0; i < localOutbounds.length; i++) {
-    localOutMap.set(normKey(localOutbounds[i].issueCode || localOutbounds[i].id), localOutbounds[i]);
-  }
-
-  const outboundCodesToPull: string[] = [];
-  const serverOutMap = new Map<string, ManifestReceiptEntry>();
-  for (let i = 0; i < manifest.outboundManifest.length; i++) {
-    const entry = manifest.outboundManifest[i];
-    serverOutMap.set(entry.code, entry);
-    const localRcp = localOutMap.get(entry.code);
-    const localRep = Number(localRcp?.itemsReplacedAt) || 0;
-    const srvRep = Number(entry.itemsReplacedAt) || 0;
-    if (!localRcp) {
-      outboundCodesToPull.push(entry.code);
-    } else if (localRep > srvRep) {
-      continue;
-    } else if (
-      srvRep > localRep ||
-      localRcp.items.length < entry.itemCount ||
-      computeOutboundReceiptDigest(localRcp) !== entry.digest
-    ) {
-      outboundCodesToPull.push(entry.code);
-    }
   }
 
   if (outboundCodesToPull.length > 0) {
     options?.onWorkDetected?.();
-    await pullMissingReceipts('outbound', outboundCodesToPull);
+    await runTrackedLocalPhase(`${passPrefix}_out_pull`, () =>
+      pullMissingReceipts('outbound', outboundCodesToPull)
+    );
     pulledChanges = true;
   }
 
@@ -1463,10 +1530,6 @@ async function reconcileLocalServerOnly(options?: {
       inboundsToPush.push(rcp);
     }
   }
-  if (inboundsToPush.length > 0) {
-    options?.onWorkDetected?.();
-    await pushReceiptsChunked('inbound', inboundsToPush);
-  }
 
   const refreshedOutbounds = StorageService.getOutboundReceipts();
   const outboundsToPush: OutboundReceipt[] = [];
@@ -1485,22 +1548,47 @@ async function reconcileLocalServerOnly(options?: {
       outboundsToPush.push(rcp);
     }
   }
+
+  if (inboundsToPush.length > 0) {
+    const estInPush = inboundsToPush.reduce(
+      (sum, r) => sum + 280 + (r.items?.length || 0) * 240,
+      0
+    );
+    localTransferTracker.setPhaseExpected(`${passPrefix}_in_push`, Math.max(512, estInPush));
+  }
+  if (outboundsToPush.length > 0) {
+    const estOutPush = outboundsToPush.reduce(
+      (sum, r) => sum + 280 + (r.items?.length || 0) * 240,
+      0
+    );
+    localTransferTracker.setPhaseExpected(`${passPrefix}_out_push`, Math.max(512, estOutPush));
+  }
+
+  if (inboundsToPush.length > 0) {
+    options?.onWorkDetected?.();
+    await runTrackedLocalPhase(`${passPrefix}_in_push`, () =>
+      pushReceiptsChunked('inbound', inboundsToPush)
+    );
+  }
+
   if (outboundsToPush.length > 0) {
     options?.onWorkDetected?.();
-    await pushReceiptsChunked('outbound', outboundsToPush);
+    await runTrackedLocalPhase(`${passPrefix}_out_push`, () =>
+      pushReceiptsChunked('outbound', outboundsToPush)
+    );
   }
 
   const currentMats = StorageService.getMaterials();
   const prePullMatDigest = computeMaterialsDigest(currentMats);
   if (manifest.materialsCount > 0 && (currentMats.length === 0 || prePullMatDigest !== manifest.materialsDigest)) {
     options?.onWorkDetected?.();
-    await pullAllMaterials();
+    await runTrackedLocalPhase(`${passPrefix}_mat_pull`, () => pullAllMaterials());
     pulledChanges = true;
   }
 
   if (materialsDirty) {
     options?.onWorkDetected?.();
-    await pushAllMaterialsChunked();
+    await runTrackedLocalPhase(`${passPrefix}_mat_push`, () => pushAllMaterialsChunked());
     materialsDirty = false;
   }
 

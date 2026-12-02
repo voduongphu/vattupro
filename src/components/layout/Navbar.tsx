@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { SyncService, type SyncTransferProgress } from '../../services/syncService';
-import { formatSyncByteSize } from '../../utils/cloudSyncHelpers';
+import { formatSyncByteSize, formatSyncProgressPair } from '../../utils/cloudSyncHelpers';
 import {
   Boxes,
   LogOut,
@@ -261,7 +261,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu, onOpenQuickSea
               );
               const hasError = cloudState.status === 'error' || isAutoPaused;
               const connected = cloudState.status === 'connected' && !isPaused && !hasError;
-              const syncSizeLabel = formatSyncByteSize(syncProgress.totalBytes);
+              const syncRatioLabel = formatSyncProgressPair(syncProgress);
               const downloadSizeLabel = formatSyncByteSize(syncProgress.downloadedBytes);
               const uploadSizeLabel = formatSyncByteSize(syncProgress.uploadedBytes);
 
@@ -272,7 +272,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu, onOpenQuickSea
                   disabled={isConnectingCloud}
                   title={
                     busy
-                      ? `${t('syncingTooltipPrefix')} (${syncSizeLabel} — ${t('syncDownloadShort')}: ${downloadSizeLabel}, ${t('syncUploadShort')}: ${uploadSizeLabel}) — ${t('cloudPauseSyncHint')}`
+                      ? `${t('syncingTooltipPrefix')} (${syncRatioLabel} — ${t('syncDownloadShort')}: ${downloadSizeLabel}, ${t('syncUploadShort')}: ${uploadSizeLabel}) — ${t('cloudPauseSyncHint')}`
                       : isManualPaused
                         ? t('cloudManualPausedTooltip')
                         : isAutoPaused
@@ -285,7 +285,9 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu, onOpenQuickSea
                                 ? `${t('cloudSyncedTooltip')} (${cloudState.cloudEmail || displayEmail})`
                                 : t('cloudConnectTooltip')
                   }
-                  className={`min-h-[40px] min-w-[40px] flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition disabled:opacity-75 shrink-0 ${
+                  className={`min-h-[40px] min-w-[40px] flex items-center justify-center py-1.5 rounded-xl text-xs font-semibold border transition disabled:opacity-75 shrink-0 ${
+                    busy ? 'gap-1 sm:gap-1.5 px-2 sm:px-3.5' : 'gap-1.5 px-2.5 sm:px-3.5'
+                  } ${
                     isManualPaused
                       ? 'text-amber-200 hover:text-white bg-slate-800/95 hover:bg-slate-700/95 border-amber-500/65 shadow-xs'
                       : quotaExceeded || isAutoPaused
@@ -313,12 +315,12 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu, onOpenQuickSea
                   {busy ? (
                     <>
                       <span className="sm:hidden font-mono tabular-nums text-[10px] font-bold text-emerald-100 leading-none">
-                        {syncSizeLabel}
+                        {syncRatioLabel}
                       </span>
                       <span className="hidden sm:inline-flex items-center gap-1.5">
                         <span>{t('syncing')}</span>
                         <span className="font-mono tabular-nums text-[11px] font-bold px-1.5 py-0.5 rounded-md bg-white/10 text-emerald-100 leading-none">
-                          {syncSizeLabel}
+                          {syncRatioLabel}
                         </span>
                       </span>
                     </>

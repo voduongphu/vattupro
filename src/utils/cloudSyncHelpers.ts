@@ -2042,6 +2042,7 @@ export function determineCloudSyncToggleAction(params: {
 export interface SyncTransferProgress {
   active: boolean;
   totalBytes: number;
+  expectedTotalBytes: number;
   downloadedBytes: number;
   uploadedBytes: number;
 }
@@ -2066,17 +2067,30 @@ export function formatSyncByteSize(bytes: number): string {
   return `${gb.toFixed(2)} GB`;
 }
 
+export function formatSyncProgressPair(progress: SyncTransferProgress): string {
+  const currentBytes = Math.max(0, Number(progress.totalBytes) || 0);
+  const expectedBytes = Math.max(currentBytes, Number(progress.expectedTotalBytes) || 0);
+  return `${formatSyncByteSize(currentBytes)}/${formatSyncByteSize(expectedBytes)}`;
+}
+
 export function mergeSyncTransferProgress(
   primary: SyncTransferProgress,
   secondary: SyncTransferProgress
 ): SyncTransferProgress {
   const downloadedBytes = Math.max(0, primary.downloadedBytes) + Math.max(0, secondary.downloadedBytes);
   const uploadedBytes = Math.max(0, primary.uploadedBytes) + Math.max(0, secondary.uploadedBytes);
+  const totalBytes = downloadedBytes + uploadedBytes;
+  const expectedTotalBytes = Math.max(
+    totalBytes,
+    Math.max(0, Number(primary.expectedTotalBytes) || 0) +
+      Math.max(0, Number(secondary.expectedTotalBytes) || 0)
+  );
   return {
     active: Boolean(primary.active || secondary.active),
     downloadedBytes,
     uploadedBytes,
-    totalBytes: downloadedBytes + uploadedBytes
+    totalBytes,
+    expectedTotalBytes
   };
 }
 
@@ -2087,6 +2101,9 @@ export interface SyncTransferTracker {
   isActive: () => boolean;
   recordDownload: (bytes: number) => void;
   recordUpload: (bytes: number) => void;
+  setPhaseExpected: (phaseKey: string, bytes: number) => void;
+  addExpected: (bytes: number) => void;
+  getTransferredBytes: () => number;
   getSnapshot: () => SyncTransferProgress;
   subscribe: (listener: (progress: SyncTransferProgress) => void) => () => void;
 }
@@ -2102,15 +2119,30 @@ export function createSyncTransferTracker(options?: {
   let depth = 0;
   let downloadedBytes = 0;
   let uploadedBytes = 0;
+  let unkeyedExpectedBytes = 0;
+  const phaseExpected = new Map<string, number>();
   let lastEmitAtMs = 0;
   let pendingTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const getSnapshot = (): SyncTransferProgress => ({
-    active: depth > 0,
-    totalBytes: downloadedBytes + uploadedBytes,
-    downloadedBytes,
-    uploadedBytes
-  });
+  const computePlannedBytes = (): number => {
+    let planned = unkeyedExpectedBytes;
+    phaseExpected.forEach((v) => {
+      planned += v;
+    });
+    return planned;
+  };
+
+  const getSnapshot = (): SyncTransferProgress => {
+    const totalBytes = downloadedBytes + uploadedBytes;
+    const expectedTotalBytes = Math.max(totalBytes, computePlannedBytes());
+    return {
+      active: depth > 0,
+      totalBytes,
+      expectedTotalBytes,
+      downloadedBytes,
+      uploadedBytes
+    };
+  };
 
   const clearPendingTimer = () => {
     if (pendingTimer !== null) {
@@ -2159,6 +2191,8 @@ export function createSyncTransferTracker(options?: {
       if (wasIdle) {
         downloadedBytes = 0;
         uploadedBytes = 0;
+        unkeyedExpectedBytes = 0;
+        phaseExpected.clear();
         emitNow();
       }
     },
@@ -2174,9 +2208,18 @@ export function createSyncTransferTracker(options?: {
     },
     resetIfIdle() {
       if (depth > 0) return;
-      if (downloadedBytes === 0 && uploadedBytes === 0) return;
+      if (
+        downloadedBytes === 0 &&
+        uploadedBytes === 0 &&
+        unkeyedExpectedBytes === 0 &&
+        phaseExpected.size === 0
+      ) {
+        return;
+      }
       downloadedBytes = 0;
       uploadedBytes = 0;
+      unkeyedExpectedBytes = 0;
+      phaseExpected.clear();
       emitNow();
     },
     isActive() {
@@ -2197,6 +2240,30 @@ export function createSyncTransferTracker(options?: {
       const wasZero = downloadedBytes + uploadedBytes === 0;
       uploadedBytes += clean;
       scheduleEmit(wasZero);
+    },
+    setPhaseExpected(phaseKey: string, bytes: number) {
+      if (depth <= 0 || !phaseKey) return;
+      const clean = Math.max(0, Math.round(Number(bytes) || 0));
+      const prev = phaseExpected.get(phaseKey) ?? 0;
+      if (prev === clean) return;
+      const hadZeroPlanned = computePlannedBytes() === 0;
+      if (clean === 0) {
+        phaseExpected.delete(phaseKey);
+      } else {
+        phaseExpected.set(phaseKey, clean);
+      }
+      scheduleEmit(hadZeroPlanned || clean > prev);
+    },
+    addExpected(bytes: number) {
+      if (depth <= 0) return;
+      const clean = Math.max(0, Math.round(Number(bytes) || 0));
+      if (clean <= 0) return;
+      const hadZeroPlanned = computePlannedBytes() === 0;
+      unkeyedExpectedBytes += clean;
+      scheduleEmit(hadZeroPlanned);
+    },
+    getTransferredBytes() {
+      return downloadedBytes + uploadedBytes;
     },
     getSnapshot,
     subscribe(listener: (progress: SyncTransferProgress) => void) {

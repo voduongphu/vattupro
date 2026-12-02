@@ -16,7 +16,8 @@ import {
 } from 'lucide-react';
 import { InventoryStockRecord, User } from '../../types/inventory';
 import { StorageService } from '../../services/storage';
-import { SyncService } from '../../services/syncService';
+import { SyncService, type SyncTransferProgress } from '../../services/syncService';
+import { formatSyncProgressPair } from '../../utils/cloudSyncHelpers';
 import { exportToExcel } from '../../services/excelService';
 import { useAuth } from '../../context/AuthContext';
 import { ModalCloseButton, ModalGuard } from '../../context/ModalContext';
@@ -90,6 +91,9 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
   const [showConfirmPanel, setShowConfirmPanel] = useState(false);
   const [showVoucherWarnings, setShowVoucherWarnings] = useState(false);
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
+  const [syncProgress, setSyncProgress] = useState<SyncTransferProgress>(() =>
+    SyncService.getSyncProgress()
+  );
   const [isApplyingBalance, setIsApplyingBalance] = useState(false);
   const [syncNotice, setSyncNotice] = useState<{
     type: 'success' | 'warning' | 'error';
@@ -108,6 +112,10 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const userClearedSelectionRef = useRef(false);
   const prevOpenRef = useRef(false);
+
+  useEffect(() => {
+    return SyncService.subscribeSyncProgress(setSyncProgress);
+  }, []);
 
   const canReconcile =
     isAdmin ||
@@ -699,15 +707,31 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
               type="button"
               onClick={() => void handleManualCloudSync(false)}
               disabled={isSyncingCloud}
-              title="Đồng bộ dữ liệu mới nhất với Cloud Firestore"
+              title={
+                isSyncingCloud
+                  ? `Đang đồng bộ Cloud (${formatSyncProgressPair(syncProgress)})`
+                  : 'Đồng bộ dữ liệu mới nhất với Cloud Firestore'
+              }
               className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold shadow-2xs transition cursor-pointer disabled:opacity-60 min-h-[38px]"
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${isSyncingCloud ? 'animate-spin text-blue-600' : 'text-slate-600'}`}
               />
-              <span className="hidden sm:inline">
-                {isSyncingCloud ? 'Đang đồng bộ...' : 'Đồng bộ Cloud'}
-              </span>
+              {isSyncingCloud ? (
+                <>
+                  <span className="sm:hidden font-mono tabular-nums text-[10px] font-bold text-blue-700 leading-none">
+                    {formatSyncProgressPair(syncProgress)}
+                  </span>
+                  <span className="hidden sm:inline-flex items-center gap-1.5">
+                    <span>Đang đồng bộ...</span>
+                    <span className="font-mono tabular-nums text-[11px] font-bold px-1.5 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200/80 leading-none">
+                      {formatSyncProgressPair(syncProgress)}
+                    </span>
+                  </span>
+                </>
+              ) : (
+                <span className="hidden sm:inline">Đồng bộ Cloud</span>
+              )}
             </button>
 
             <button

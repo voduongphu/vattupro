@@ -264,6 +264,38 @@ let cloudControlEpoch = 0;
 let activeCloudWatchdog: SyncDeadlineController | null = null;
 let consecutiveCloudFailures = 0;
 const cloudTransferTracker = createSyncTransferTracker({ throttleMs: 80 });
+let cloudSyncPhaseSeq = 0;
+
+async function runTrackedCloudPhase<T>(phaseKey: string, fn: () => Promise<T>): Promise<T> {
+  if (!cloudTransferTracker.isActive()) {
+    return await fn();
+  }
+  const before = cloudTransferTracker.getTransferredBytes();
+  try {
+    return await fn();
+  } finally {
+    const delta = Math.max(0, cloudTransferTracker.getTransferredBytes() - before);
+    cloudTransferTracker.setPhaseExpected(phaseKey, delta);
+  }
+}
+
+function estimateInboundReceiptListWriteBytes(receipts: InboundReceipt[]): number {
+  let total = 0;
+  for (let i = 0; i < receipts.length; i++) {
+    const itemCount = Array.isArray(receipts[i]?.items) ? receipts[i].items.length : 0;
+    total += 1_450 + itemCount * 760;
+  }
+  return total;
+}
+
+function estimateOutboundReceiptListWriteBytes(receipts: OutboundReceipt[]): number {
+  let total = 0;
+  for (let i = 0; i < receipts.length; i++) {
+    const itemCount = Array.isArray(receipts[i]?.items) ? receipts[i].items.length : 0;
+    total += 1_400 + itemCount * 720;
+  }
+  return total;
+}
 
 function getCloudFetchConfig() {
   return getAdaptiveCloudFetchConfig(isLikelyMobileDevice());
@@ -3938,7 +3970,8 @@ async function pullMaterialsFromCloud(chunkCount: number): Promise<void> {
 
 async function pushMaterialsToCloud(
   existingCloudChunkCount = 0,
-  forceAll = false
+  forceAll = false,
+  phaseKey?: string
 ): Promise<{
   materialsCount: number;
   materialsChunkCount: number;
@@ -3976,6 +4009,22 @@ async function pushMaterialsToCloud(
       },
       isKnownNew: !forceAll && i >= existingCloudChunkCount && !knownExistingPaths.has(ref.path)
     });
+  }
+
+  if (phaseKey && cloudTransferTracker.isActive()) {
+    let exactMatBytes = 0;
+    for (let i = 0; i < staged.length; i++) {
+      const w = staged[i];
+      exactMatBytes += estimateStagedWritePayloadBytes(
+        w.ref.path,
+        w.immutableCreateFields,
+        w.mutableFields
+      );
+      if (!w.isKnownNew && !knownExistingPaths.has(w.ref.path)) {
+        exactMatBytes += 512;
+      }
+    }
+    cloudTransferTracker.setPhaseExpected(phaseKey, exactMatBytes);
   }
 
   if (staged.length > 0) {
@@ -5019,6 +5068,7 @@ export const FirestoreSyncService = {
     }> => {
       let pulledChanges = false;
       let pushedChanges = false;
+      const passPrefix = `p${++cloudSyncPhaseSeq}`;
       passStartedLocalMutationSeq = currentLocalMutationSeq;
       activePassServerRev = -1;
       activePassMetaDigest = '';
@@ -5063,7 +5113,10 @@ export const FirestoreSyncService = {
         ) {
           wsData = cachedWsManifest.data;
         } else {
-          const wsSnap = await safeGetDoc(wsRef, wsPath);
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_manifest_read`, 1_024);
+          const wsSnap = await runTrackedCloudPhase(`${passPrefix}_manifest_read`, () =>
+            safeGetDoc(wsRef, wsPath)
+          );
           if (!wsSnap.exists()) {
             const pausedMsg = pauseCloudConnection('Không tìm thấy dữ liệu đồng bộ trên Cloud Firestore.');
             return {
@@ -5301,10 +5354,13 @@ export const FirestoreSyncService = {
           let prefPulled = false;
           let prefPushed = false;
           if (shouldSyncPrefs) {
+            cloudTransferTracker.setPhaseExpected(`${passPrefix}_prefs`, 1_536);
             try {
-              const prefRes = await syncUserPreferenceDoc(fbUser, activePrefKey, {
-                forcePull: forceRefresh
-              });
+              const prefRes = await runTrackedCloudPhase(`${passPrefix}_prefs`, () =>
+                syncUserPreferenceDoc(fbUser, activePrefKey, {
+                  forcePull: forceRefresh
+                })
+              );
               prefPulled = prefRes.pulled;
               prefPushed = prefRes.pushed;
             } catch {
@@ -5377,24 +5433,174 @@ export const FirestoreSyncService = {
         // Chỉ kích hoạt trạng thái quay vòng biểu tượng tải khi thực sự có dữ liệu cần kéo hoặc đẩy
         notifyWorkDetected();
 
-        // 1. Đồng bộ Meta chọn lọc từng miền (Users / Warehouses / Tombstones / OSD)
-        let pulledOsdForAttachments: OsdReceipt[] = [];
-        if (
+        // Ước tính tổng dung lượng dự kiến của toàn bộ phiên đồng bộ trước khi bắt đầu tải/đẩy
+        const hasAnyMetaPull =
           effectivePullUsers ||
           effectivePullWarehouses ||
           effectivePullTombstones ||
-          effectivePullOsd
+          effectivePullOsd;
+        if (hasAnyMetaPull) {
+          let estMetaPull = 0;
+          if (effectivePullUsers) {
+            estMetaPull +=
+              Math.max(1, nextAccountChunkCount) * 4_096 +
+              (adminMissingPii ? localUsers.length * 420 : 0);
+          }
+          if (effectivePullWarehouses) {
+            estMetaPull += Math.max(1, nextWarehouseChunkCount) * 3_072;
+          }
+          if (effectivePullTombstones) {
+            estMetaPull += Math.max(1, nextTombstoneChunkCount) * 2_048;
+          }
+          if (effectivePullOsd) {
+            estMetaPull +=
+              Math.max(1, Math.ceil((plan.osdRemoteCount || 1) / CLOUD_CHUNK_SIZE)) *
+              Math.max(2_048, Math.min(80_000, (plan.osdRemoteCount || 1) * 700));
+          }
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_meta_pull`, estMetaPull);
+        }
+
+        if (dirtyFlags.users || dirtyFlags.warehouses || dirtyFlags.tombstones || dirtyFlags.osd) {
+          let estMetaPush = 0;
+          if (dirtyFlags.users) estMetaPush += 1_024 + localUsers.length * 450;
+          if (dirtyFlags.warehouses) estMetaPush += 1_024 + localWhs.length * 360;
+          if (dirtyFlags.tombstones) {
+            const tombEntries =
+              Object.keys(localTombs.inbound || {}).length +
+              Object.keys(localTombs.outbound || {}).length +
+              Object.keys(localTombs.materials || {}).length +
+              Object.keys(localTombs.osd || {}).length +
+              Object.keys(localTombs.users || {}).length +
+              Object.keys(localTombs.warehouses || {}).length;
+            estMetaPush += 1_024 + tombEntries * 120;
+          }
+          if (dirtyFlags.osd) estMetaPush += 1_024 + localOsd.length * 760;
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_meta_push`, estMetaPush);
+        }
+
+        if (
+          (effectivePullInbound || plan.pushInbound || dirtyFlags.inbound) ||
+          (effectivePullOutbound || plan.pushOutbound || dirtyFlags.outbound)
         ) {
-          pulledOsdForAttachments = await pullMetaFromCloud(wsData, fbUser, {
-            pullUsers: effectivePullUsers,
-            pullWarehouses: effectivePullWarehouses,
-            pullTombstones: effectivePullTombstones,
-            pullOsd: effectivePullOsd,
-            osdRemoteCount: plan.osdRemoteCount,
-            deferAttachmentPreload: true
-          });
+          const estInIdx =
+            (effectivePullInbound || plan.pushInbound || dirtyFlags.inbound) &&
+            nextInboundIndexChunkCount > 0
+              ? Math.max(1, nextInboundIndexChunkCount) *
+                Math.max(2_048, Math.min(45_000, Math.ceil((remoteInCount || 10) / Math.max(1, nextInboundIndexChunkCount)) * 220))
+              : 0;
+          const estOutIdx =
+            (effectivePullOutbound || plan.pushOutbound || dirtyFlags.outbound) &&
+            nextOutboundIndexChunkCount > 0
+              ? Math.max(1, nextOutboundIndexChunkCount) *
+                Math.max(2_048, Math.min(45_000, Math.ceil((remoteOutCount || 10) / Math.max(1, nextOutboundIndexChunkCount)) * 220))
+              : 0;
+          if (estInIdx + estOutIdx > 0) {
+            cloudTransferTracker.setPhaseExpected(`${passPrefix}_receipt_indexes`, estInIdx + estOutIdx);
+          }
+        }
+
+        if (effectivePullInbound) {
+          const estPullInCount = Math.max(1, remoteInCount - localInbounds.length);
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_in_pull`, estPullInCount * 3_500);
+        }
+        if (dirtyFlags.inbound || !hasV2Checkpoint) {
+          const estDirtyInReceipts =
+            dirtyInboundCodes.size > 0
+              ? localInbounds.filter((r) =>
+                  dirtyInboundCodes.has(normKey(r.receiptCode || r.id))
+                )
+              : localInbounds.length > remoteInCount
+                ? localInbounds.slice(0, localInbounds.length - remoteInCount)
+                : [];
+          if (estDirtyInReceipts.length > 0) {
+            cloudTransferTracker.setPhaseExpected(
+              `${passPrefix}_in_push`,
+              estimateInboundReceiptListWriteBytes(estDirtyInReceipts)
+            );
+            cloudTransferTracker.setPhaseExpected(
+              `${passPrefix}_in_idx_push`,
+              Math.max(2_048, localInbounds.length * 220)
+            );
+          }
+        }
+
+        if (effectivePullOutbound) {
+          const estPullOutCount = Math.max(1, remoteOutCount - localOutbounds.length);
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_out_pull`, estPullOutCount * 3_500);
+        }
+        if (dirtyFlags.outbound || !hasV2Checkpoint) {
+          const estDirtyOutReceipts =
+            dirtyOutboundCodes.size > 0
+              ? localOutbounds.filter((r) =>
+                  dirtyOutboundCodes.has(normKey(r.issueCode || r.id))
+                )
+              : localOutbounds.length > remoteOutCount
+                ? localOutbounds.slice(0, localOutbounds.length - remoteOutCount)
+                : [];
+          if (estDirtyOutReceipts.length > 0) {
+            cloudTransferTracker.setPhaseExpected(
+              `${passPrefix}_out_push`,
+              estimateOutboundReceiptListWriteBytes(estDirtyOutReceipts)
+            );
+            cloudTransferTracker.setPhaseExpected(
+              `${passPrefix}_out_idx_push`,
+              Math.max(2_048, localOutbounds.length * 220)
+            );
+          }
+        }
+
+        if (effectivePullMaterials && nextMaterialsChunkCount > 0) {
+          cloudTransferTracker.setPhaseExpected(
+            `${passPrefix}_mat_pull`,
+            Math.max(
+              nextMaterialsChunkCount * 1_024,
+              (nextMaterialsCount || nextMaterialsChunkCount * 50) * 500
+            )
+          );
+        }
+        if (dirtyFlags.materials) {
+          const estDirtyMats =
+            dirtyMaterialCodes.size > 0
+              ? Math.min(localMats.length, Math.max(CLOUD_CHUNK_SIZE, dirtyMaterialCodes.size * 20))
+              : localMats.length;
+          if (estDirtyMats > 0) {
+            cloudTransferTracker.setPhaseExpected(`${passPrefix}_mat_push`, Math.max(2_048, estDirtyMats * 560));
+          }
+        }
+
+        if (
+          dirtyFlags.users ||
+          dirtyFlags.warehouses ||
+          dirtyFlags.tombstones ||
+          dirtyFlags.osd ||
+          dirtyFlags.inbound ||
+          dirtyFlags.outbound ||
+          dirtyFlags.materials ||
+          !remoteV2
+        ) {
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_manifest_write`, 2_500);
+        }
+        if (shouldSyncPrefs) {
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_prefs`, 1_536);
+        }
+
+        // 1. Đồng bộ Meta chọn lọc từng miền (Users / Warehouses / Tombstones / OSD)
+        let pulledOsdForAttachments: OsdReceipt[] = [];
+        if (hasAnyMetaPull) {
+          pulledOsdForAttachments = await runTrackedCloudPhase(`${passPrefix}_meta_pull`, () =>
+            pullMetaFromCloud(wsData, fbUser, {
+              pullUsers: effectivePullUsers,
+              pullWarehouses: effectivePullWarehouses,
+              pullTombstones: effectivePullTombstones,
+              pullOsd: effectivePullOsd,
+              osdRemoteCount: plan.osdRemoteCount,
+              deferAttachmentPreload: true
+            })
+          );
           lastAppliedCloudMetaRev = remoteMetaRev;
           pulledChanges = true;
+        } else {
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_meta_pull`, 0);
         }
 
         const postMetaUsers = StorageService.getUsers();
@@ -5417,15 +5623,17 @@ export const FirestoreSyncService = {
           dirtyFlags.osd && (!remoteV2 || postMetaO !== remoteV2.o);
 
         if (needPushUsers || needPushWarehouses || needPushTombstones) {
-          const pushedMeta = await pushMetaToCloud(fbUser, {
-            pushUsers: needPushUsers,
-            pushWarehouses: needPushWarehouses,
-            pushTombstones: needPushTombstones,
-            pushOsd: needPushOsd,
-            existingAccountChunkCount: nextAccountChunkCount,
-            existingWarehouseChunkCount: nextWarehouseChunkCount,
-            existingTombstoneChunkCount: nextTombstoneChunkCount
-          });
+          const pushedMeta = await runTrackedCloudPhase(`${passPrefix}_meta_push`, () =>
+            pushMetaToCloud(fbUser, {
+              pushUsers: needPushUsers,
+              pushWarehouses: needPushWarehouses,
+              pushTombstones: needPushTombstones,
+              pushOsd: needPushOsd,
+              existingAccountChunkCount: nextAccountChunkCount,
+              existingWarehouseChunkCount: nextWarehouseChunkCount,
+              existingTombstoneChunkCount: nextTombstoneChunkCount
+            })
+          );
           nextAccountChunkCount = pushedMeta.accountChunkCount;
           nextWarehouseChunkCount = pushedMeta.warehouseChunkCount;
           nextTombstoneChunkCount = pushedMeta.tombstoneChunkCount;
@@ -5442,7 +5650,9 @@ export const FirestoreSyncService = {
           if (needPushOsd) pushedDomains.osd = true;
           else verifiedUnchangedDomains.osd = true;
         } else if (needPushOsd) {
-          const pushedOsd = await pushOsdOnlyChunksToCloud(wsData);
+          const pushedOsd = await runTrackedCloudPhase(`${passPrefix}_meta_push`, () =>
+            pushOsdOnlyChunksToCloud(wsData)
+          );
           nextTombstoneChunkCount = pushedOsd.tombstoneChunkCount;
           nextMetaDigest = pushedOsd.metaDigest;
           nextMetaRevision = remoteMetaRev + 1;
@@ -5454,6 +5664,7 @@ export const FirestoreSyncService = {
           verifiedUnchangedDomains.users = true;
           verifiedUnchangedDomains.warehouses = true;
         } else {
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_meta_push`, 0);
           verifiedUnchangedDomains.users = true;
           verifiedUnchangedDomains.warehouses = true;
           verifiedUnchangedDomains.tombstones = true;
@@ -5545,13 +5756,17 @@ export const FirestoreSyncService = {
         let inIndexRes: Awaited<ReturnType<typeof fetchInboundIdx>>;
         let outIndexRes: Awaited<ReturnType<typeof fetchOutboundIdx>>;
         if (isLikelyMobileDevice()) {
-          inIndexRes = await fetchInboundIdx();
-          outIndexRes = await fetchOutboundIdx();
+          await runTrackedCloudPhase(`${passPrefix}_receipt_indexes`, async () => {
+            inIndexRes = await fetchInboundIdx();
+            outIndexRes = await fetchOutboundIdx();
+          });
         } else {
-          [inIndexRes, outIndexRes] = await Promise.all([fetchInboundIdx(), fetchOutboundIdx()]);
+          await runTrackedCloudPhase(`${passPrefix}_receipt_indexes`, async () => {
+            [inIndexRes, outIndexRes] = await Promise.all([fetchInboundIdx(), fetchOutboundIdx()]);
+          });
         }
 
-        if (inIndexRes) {
+        if (inIndexRes!) {
           const cloudInMap = inIndexRes.entries;
           let inChunkIndexByCode = inIndexRes.chunkIndexByCode;
           for (const entry of Array.from(cloudInMap.values())) {
@@ -5605,13 +5820,21 @@ export const FirestoreSyncService = {
             }
           }
 
+          const estInPullBytes = inEntriesToPull.reduce(
+            (sum, e) => sum + 1_050 + Math.max(0, e.itemCount) * 620,
+            0
+          );
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_in_pull`, estInPullBytes);
+
           if (inEntriesToPull.length > 0) {
             const cfg = getCloudFetchConfig();
-            const pulled = await runWithConcurrencyLimit(
-              inEntriesToPull,
-              cfg.concurrency,
-              (e) => pullSingleInboundFromCloud(e),
-              getSyncAbortOptions()
+            const pulled = await runTrackedCloudPhase(`${passPrefix}_in_pull`, () =>
+              runWithConcurrencyLimit(
+                inEntriesToPull,
+                cfg.concurrency,
+                (e) => pullSingleInboundFromCloud(e),
+                getSyncAbortOptions()
+              )
             );
             const valid = pulled.filter((x): x is InboundReceipt => Boolean(x));
             if (valid.length > 0) {
@@ -5663,83 +5886,93 @@ export const FirestoreSyncService = {
             }
           }
 
-          if (inboundsToPush.length > 0) {
-            for (let waveStart = 0; waveStart < inboundsToPush.length; waveStart += RECEIPT_PUSH_WAVE_SIZE) {
-              throwIfActiveSyncAborted();
-              const wave = inboundsToPush.slice(waveStart, waveStart + RECEIPT_PUSH_WAVE_SIZE);
-              const updatedEntries = await pushBulkInboundsToCloud(
-                wave.map((x) => x.rcp),
-                cloudInMap
-              );
-              for (let j = 0; j < wave.length; j++) {
-                cloudInMap.set(wave[j].code, updatedEntries[j]);
-              }
-              inboundIndexChanged = true;
+          cloudTransferTracker.setPhaseExpected(
+            `${passPrefix}_in_push`,
+            estimateInboundReceiptListWriteBytes(inboundsToPush.map((x) => x.rcp))
+          );
 
-              // Nếu còn đợt phiếu tiếp theo, chốt ngay chỉ mục & điểm kiểm tra lên Cloud để bảo toàn tiến độ khi mạng chập chờn
-              const hasMoreWaves = waveStart + RECEIPT_PUSH_WAVE_SIZE < inboundsToPush.length;
-              if (hasMoreWaves) {
-                const waveIdxRes = await writeReceiptIndexChunks(
-                  'inbound',
-                  cloudInMap,
-                  inChunkIndexByCode,
-                  nextInboundIndexChunkCount
+          if (inboundsToPush.length > 0) {
+            await runTrackedCloudPhase(`${passPrefix}_in_push`, async () => {
+              for (let waveStart = 0; waveStart < inboundsToPush.length; waveStart += RECEIPT_PUSH_WAVE_SIZE) {
+                throwIfActiveSyncAborted();
+                const wave = inboundsToPush.slice(waveStart, waveStart + RECEIPT_PUSH_WAVE_SIZE);
+                const updatedEntries = await pushBulkInboundsToCloud(
+                  wave.map((x) => x.rcp),
+                  cloudInMap
                 );
-                nextInboundIndexChunkCount = waveIdxRes.chunkCount;
-                inChunkIndexByCode = waveIdxRes.nextChunkIndexByCode;
-                const baseV2 = parseMetaDigestV2(expectedBaseline.metaDigest);
-                if (baseV2) {
-                  const partialInDigest = computeReceiptDomainDigestFromIndexEntries(
-                    'inbound',
-                    cloudInMap.values()
-                  );
-                  const waveMetaDigest = encodeMetaDigestV2({
-                    ...baseV2,
-                    in: partialInDigest
-                  });
-                  const waveManifest = await commitManifestWithTransaction({
-                    fbUser,
-                    expectedBaseline,
-                    localUpdate: {
-                      touched: { inbound: true },
-                      metaDigest: waveMetaDigest,
-                      inboundIndexChunkCount: nextInboundIndexChunkCount,
-                      bumpMetaRevision: false
-                    }
-                  });
-                  remoteServerRev = waveManifest.serverRevision;
-                  expectedBaseline.serverRevision = waveManifest.serverRevision;
-                  expectedBaseline.metaDigest = waveManifest.metaDigest;
-                  expectedBaseline.materialsDigest = waveManifest.materialsDigest;
-                  nextMetaDigest = waveManifest.metaDigest;
-                  activePassServerRev = waveManifest.serverRevision;
-                  activePassMetaDigest = waveManifest.metaDigest;
-                  pushedChanges = true;
-                  cloudInboundIndexCache = {
-                    uid: fbUser.uid,
-                    domainDigest: partialInDigest,
-                    chunkCount: nextInboundIndexChunkCount,
-                    entries: new Map(cloudInMap),
-                    chunkIndexByCode: new Map(inChunkIndexByCode)
-                  };
+                for (let j = 0; j < wave.length; j++) {
+                  cloudInMap.set(wave[j].code, updatedEntries[j]);
                 }
-                persistKnownExistingPaths(fbUser.uid);
+                inboundIndexChanged = true;
+
+                // Nếu còn đợt phiếu tiếp theo, chốt ngay chỉ mục & điểm kiểm tra lên Cloud để bảo toàn tiến độ khi mạng chập chờn
+                const hasMoreWaves = waveStart + RECEIPT_PUSH_WAVE_SIZE < inboundsToPush.length;
+                if (hasMoreWaves) {
+                  const waveIdxRes = await writeReceiptIndexChunks(
+                    'inbound',
+                    cloudInMap,
+                    inChunkIndexByCode,
+                    nextInboundIndexChunkCount
+                  );
+                  nextInboundIndexChunkCount = waveIdxRes.chunkCount;
+                  inChunkIndexByCode = waveIdxRes.nextChunkIndexByCode;
+                  const baseV2 = parseMetaDigestV2(expectedBaseline.metaDigest);
+                  if (baseV2) {
+                    const partialInDigest = computeReceiptDomainDigestFromIndexEntries(
+                      'inbound',
+                      cloudInMap.values()
+                    );
+                    const waveMetaDigest = encodeMetaDigestV2({
+                      ...baseV2,
+                      in: partialInDigest
+                    });
+                    const waveManifest = await commitManifestWithTransaction({
+                      fbUser,
+                      expectedBaseline,
+                      localUpdate: {
+                        touched: { inbound: true },
+                        metaDigest: waveMetaDigest,
+                        inboundIndexChunkCount: nextInboundIndexChunkCount,
+                        bumpMetaRevision: false
+                      }
+                    });
+                    remoteServerRev = waveManifest.serverRevision;
+                    expectedBaseline.serverRevision = waveManifest.serverRevision;
+                    expectedBaseline.metaDigest = waveManifest.metaDigest;
+                    expectedBaseline.materialsDigest = waveManifest.materialsDigest;
+                    nextMetaDigest = waveManifest.metaDigest;
+                    activePassServerRev = waveManifest.serverRevision;
+                    activePassMetaDigest = waveManifest.metaDigest;
+                    pushedChanges = true;
+                    cloudInboundIndexCache = {
+                      uid: fbUser.uid,
+                      domainDigest: partialInDigest,
+                      chunkCount: nextInboundIndexChunkCount,
+                      entries: new Map(cloudInMap),
+                      chunkIndexByCode: new Map(inChunkIndexByCode)
+                    };
+                  }
+                  persistKnownExistingPaths(fbUser.uid);
+                }
               }
-            }
+            });
           }
 
           if (inboundIndexChanged) {
-            const idxWriteRes = await writeReceiptIndexChunks(
-              'inbound',
-              cloudInMap,
-              inChunkIndexByCode,
-              nextInboundIndexChunkCount
+            const idxWriteRes = await runTrackedCloudPhase(`${passPrefix}_in_idx_push`, () =>
+              writeReceiptIndexChunks(
+                'inbound',
+                cloudInMap,
+                inChunkIndexByCode,
+                nextInboundIndexChunkCount
+              )
             );
             nextInboundIndexChunkCount = idxWriteRes.chunkCount;
             inChunkIndexByCode = idxWriteRes.nextChunkIndexByCode;
             manifestMutated = true;
             pushedDomains.inbound = true;
           } else {
+            cloudTransferTracker.setPhaseExpected(`${passPrefix}_in_idx_push`, 0);
             verifiedUnchangedDomains.inbound = true;
           }
 
@@ -5751,10 +5984,13 @@ export const FirestoreSyncService = {
             chunkIndexByCode: new Map(inChunkIndexByCode)
           };
         } else {
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_in_pull`, 0);
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_in_push`, 0);
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_in_idx_push`, 0);
           verifiedUnchangedDomains.inbound = true;
         }
 
-        if (outIndexRes) {
+        if (outIndexRes!) {
           const cloudOutMap = outIndexRes.entries;
           let outChunkIndexByCode = outIndexRes.chunkIndexByCode;
           for (const entry of Array.from(cloudOutMap.values())) {
@@ -5808,13 +6044,21 @@ export const FirestoreSyncService = {
             }
           }
 
+          const estOutPullBytes = outEntriesToPull.reduce(
+            (sum, e) => sum + 1_000 + Math.max(0, e.itemCount) * 580,
+            0
+          );
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_out_pull`, estOutPullBytes);
+
           if (outEntriesToPull.length > 0) {
             const cfg = getCloudFetchConfig();
-            const pulled = await runWithConcurrencyLimit(
-              outEntriesToPull,
-              cfg.concurrency,
-              (e) => pullSingleOutboundFromCloud(e),
-              getSyncAbortOptions()
+            const pulled = await runTrackedCloudPhase(`${passPrefix}_out_pull`, () =>
+              runWithConcurrencyLimit(
+                outEntriesToPull,
+                cfg.concurrency,
+                (e) => pullSingleOutboundFromCloud(e),
+                getSyncAbortOptions()
+              )
             );
             const valid = pulled.filter((x): x is OutboundReceipt => Boolean(x));
             if (valid.length > 0) {
@@ -5866,82 +6110,92 @@ export const FirestoreSyncService = {
             }
           }
 
-          if (outboundsToPush.length > 0) {
-            for (let waveStart = 0; waveStart < outboundsToPush.length; waveStart += RECEIPT_PUSH_WAVE_SIZE) {
-              throwIfActiveSyncAborted();
-              const wave = outboundsToPush.slice(waveStart, waveStart + RECEIPT_PUSH_WAVE_SIZE);
-              const updatedEntries = await pushBulkOutboundsToCloud(
-                wave.map((x) => x.rcp),
-                cloudOutMap
-              );
-              for (let j = 0; j < wave.length; j++) {
-                cloudOutMap.set(wave[j].code, updatedEntries[j]);
-              }
-              outboundIndexChanged = true;
+          cloudTransferTracker.setPhaseExpected(
+            `${passPrefix}_out_push`,
+            estimateOutboundReceiptListWriteBytes(outboundsToPush.map((x) => x.rcp))
+          );
 
-              const hasMoreWaves = waveStart + RECEIPT_PUSH_WAVE_SIZE < outboundsToPush.length;
-              if (hasMoreWaves) {
-                const waveIdxRes = await writeReceiptIndexChunks(
-                  'outbound',
-                  cloudOutMap,
-                  outChunkIndexByCode,
-                  nextOutboundIndexChunkCount
+          if (outboundsToPush.length > 0) {
+            await runTrackedCloudPhase(`${passPrefix}_out_push`, async () => {
+              for (let waveStart = 0; waveStart < outboundsToPush.length; waveStart += RECEIPT_PUSH_WAVE_SIZE) {
+                throwIfActiveSyncAborted();
+                const wave = outboundsToPush.slice(waveStart, waveStart + RECEIPT_PUSH_WAVE_SIZE);
+                const updatedEntries = await pushBulkOutboundsToCloud(
+                  wave.map((x) => x.rcp),
+                  cloudOutMap
                 );
-                nextOutboundIndexChunkCount = waveIdxRes.chunkCount;
-                outChunkIndexByCode = waveIdxRes.nextChunkIndexByCode;
-                const baseV2 = parseMetaDigestV2(expectedBaseline.metaDigest);
-                if (baseV2) {
-                  const partialOutDigest = computeReceiptDomainDigestFromIndexEntries(
-                    'outbound',
-                    cloudOutMap.values()
-                  );
-                  const waveMetaDigest = encodeMetaDigestV2({
-                    ...baseV2,
-                    out: partialOutDigest
-                  });
-                  const waveManifest = await commitManifestWithTransaction({
-                    fbUser,
-                    expectedBaseline,
-                    localUpdate: {
-                      touched: { outbound: true },
-                      metaDigest: waveMetaDigest,
-                      outboundIndexChunkCount: nextOutboundIndexChunkCount,
-                      bumpMetaRevision: false
-                    }
-                  });
-                  remoteServerRev = waveManifest.serverRevision;
-                  expectedBaseline.serverRevision = waveManifest.serverRevision;
-                  expectedBaseline.metaDigest = waveManifest.metaDigest;
-                  expectedBaseline.materialsDigest = waveManifest.materialsDigest;
-                  nextMetaDigest = waveManifest.metaDigest;
-                  activePassServerRev = waveManifest.serverRevision;
-                  activePassMetaDigest = waveManifest.metaDigest;
-                  pushedChanges = true;
-                  cloudOutboundIndexCache = {
-                    uid: fbUser.uid,
-                    domainDigest: partialOutDigest,
-                    chunkCount: nextOutboundIndexChunkCount,
-                    entries: new Map(cloudOutMap),
-                    chunkIndexByCode: new Map(outChunkIndexByCode)
-                  };
+                for (let j = 0; j < wave.length; j++) {
+                  cloudOutMap.set(wave[j].code, updatedEntries[j]);
                 }
-                persistKnownExistingPaths(fbUser.uid);
+                outboundIndexChanged = true;
+
+                const hasMoreWaves = waveStart + RECEIPT_PUSH_WAVE_SIZE < outboundsToPush.length;
+                if (hasMoreWaves) {
+                  const waveIdxRes = await writeReceiptIndexChunks(
+                    'outbound',
+                    cloudOutMap,
+                    outChunkIndexByCode,
+                    nextOutboundIndexChunkCount
+                  );
+                  nextOutboundIndexChunkCount = waveIdxRes.chunkCount;
+                  outChunkIndexByCode = waveIdxRes.nextChunkIndexByCode;
+                  const baseV2 = parseMetaDigestV2(expectedBaseline.metaDigest);
+                  if (baseV2) {
+                    const partialOutDigest = computeReceiptDomainDigestFromIndexEntries(
+                      'outbound',
+                      cloudOutMap.values()
+                    );
+                    const waveMetaDigest = encodeMetaDigestV2({
+                      ...baseV2,
+                      out: partialOutDigest
+                    });
+                    const waveManifest = await commitManifestWithTransaction({
+                      fbUser,
+                      expectedBaseline,
+                      localUpdate: {
+                        touched: { outbound: true },
+                        metaDigest: waveMetaDigest,
+                        outboundIndexChunkCount: nextOutboundIndexChunkCount,
+                        bumpMetaRevision: false
+                      }
+                    });
+                    remoteServerRev = waveManifest.serverRevision;
+                    expectedBaseline.serverRevision = waveManifest.serverRevision;
+                    expectedBaseline.metaDigest = waveManifest.metaDigest;
+                    expectedBaseline.materialsDigest = waveManifest.materialsDigest;
+                    nextMetaDigest = waveManifest.metaDigest;
+                    activePassServerRev = waveManifest.serverRevision;
+                    activePassMetaDigest = waveManifest.metaDigest;
+                    pushedChanges = true;
+                    cloudOutboundIndexCache = {
+                      uid: fbUser.uid,
+                      domainDigest: partialOutDigest,
+                      chunkCount: nextOutboundIndexChunkCount,
+                      entries: new Map(cloudOutMap),
+                      chunkIndexByCode: new Map(outChunkIndexByCode)
+                    };
+                  }
+                  persistKnownExistingPaths(fbUser.uid);
+                }
               }
-            }
+            });
           }
 
           if (outboundIndexChanged) {
-            const idxWriteRes = await writeReceiptIndexChunks(
-              'outbound',
-              cloudOutMap,
-              outChunkIndexByCode,
-              nextOutboundIndexChunkCount
+            const idxWriteRes = await runTrackedCloudPhase(`${passPrefix}_out_idx_push`, () =>
+              writeReceiptIndexChunks(
+                'outbound',
+                cloudOutMap,
+                outChunkIndexByCode,
+                nextOutboundIndexChunkCount
+              )
             );
             nextOutboundIndexChunkCount = idxWriteRes.chunkCount;
             outChunkIndexByCode = idxWriteRes.nextChunkIndexByCode;
             manifestMutated = true;
             pushedDomains.outbound = true;
           } else {
+            cloudTransferTracker.setPhaseExpected(`${passPrefix}_out_idx_push`, 0);
             verifiedUnchangedDomains.outbound = true;
           }
 
@@ -5953,6 +6207,9 @@ export const FirestoreSyncService = {
             chunkIndexByCode: new Map(outChunkIndexByCode)
           };
         } else {
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_out_pull`, 0);
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_out_push`, 0);
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_out_idx_push`, 0);
           verifiedUnchangedDomains.outbound = true;
         }
 
@@ -5965,8 +6222,12 @@ export const FirestoreSyncService = {
           nextMaterialsChunkCount > 0 &&
           (currentMats.length === 0 || matDigestBeforePull !== nextMaterialsDigest)
         ) {
-          await pullMaterialsFromCloud(nextMaterialsChunkCount);
+          await runTrackedCloudPhase(`${passPrefix}_mat_pull`, () =>
+            pullMaterialsFromCloud(nextMaterialsChunkCount)
+          );
           pulledChanges = true;
+        } else {
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_mat_pull`, 0);
         }
 
         if (dirtyFlags.materials || !remoteV2) {
@@ -5974,7 +6235,9 @@ export const FirestoreSyncService = {
           const latestMats = StorageService.getMaterials();
           const latestMatDigest = computeMaterialsDigest(latestMats);
           if (dirtyFlags.materials && latestMatDigest !== nextMaterialsDigest) {
-            const pushedMats = await pushMaterialsToCloud(nextMaterialsChunkCount);
+            const pushedMats = await runTrackedCloudPhase(`${passPrefix}_mat_push`, () =>
+              pushMaterialsToCloud(nextMaterialsChunkCount, false, `${passPrefix}_mat_push`)
+            );
             nextMaterialsCount = pushedMats.materialsCount;
             nextMaterialsChunkCount = pushedMats.materialsChunkCount;
             nextMaterialsDigest = pushedMats.materialsDigest;
@@ -5982,9 +6245,11 @@ export const FirestoreSyncService = {
             manifestMutated = true;
             pushedDomains.materials = true;
           } else {
+            cloudTransferTracker.setPhaseExpected(`${passPrefix}_mat_push`, 0);
             verifiedUnchangedDomains.materials = true;
           }
         } else {
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_mat_push`, 0);
           verifiedUnchangedDomains.materials = true;
         }
 
@@ -6028,28 +6293,30 @@ export const FirestoreSyncService = {
         if (manifestMutated) {
           throwIfActiveSyncAborted();
           pushedChanges = true;
-          const committedManifest = await commitManifestWithTransaction({
-            fbUser,
-            expectedBaseline,
-            localUpdate: {
-              touched: pushedDomains,
-              metaDigest: finalMetaDigest,
-              accountChunkCount: nextAccountChunkCount,
-              warehouseChunkCount: nextWarehouseChunkCount,
-              tombstoneChunkCount: nextTombstoneChunkCount,
-              inboundIndexChunkCount: nextInboundIndexChunkCount,
-              outboundIndexChunkCount: nextOutboundIndexChunkCount,
-              materialsCount: nextMaterialsCount,
-              materialsChunkCount: nextMaterialsChunkCount,
-              materialsDigest: nextMaterialsDigest,
-              bumpMetaRevision: Boolean(
-                pushedDomains.users ||
-                  pushedDomains.warehouses ||
-                  pushedDomains.tombstones ||
-                  pushedDomains.osd
-              )
-            }
-          });
+          const committedManifest = await runTrackedCloudPhase(`${passPrefix}_manifest_write`, () =>
+            commitManifestWithTransaction({
+              fbUser,
+              expectedBaseline,
+              localUpdate: {
+                touched: pushedDomains,
+                metaDigest: finalMetaDigest,
+                accountChunkCount: nextAccountChunkCount,
+                warehouseChunkCount: nextWarehouseChunkCount,
+                tombstoneChunkCount: nextTombstoneChunkCount,
+                inboundIndexChunkCount: nextInboundIndexChunkCount,
+                outboundIndexChunkCount: nextOutboundIndexChunkCount,
+                materialsCount: nextMaterialsCount,
+                materialsChunkCount: nextMaterialsChunkCount,
+                materialsDigest: nextMaterialsDigest,
+                bumpMetaRevision: Boolean(
+                  pushedDomains.users ||
+                    pushedDomains.warehouses ||
+                    pushedDomains.tombstones ||
+                    pushedDomains.osd
+                )
+              }
+            })
+          );
           finalServerRev = committedManifest.serverRevision;
           nextMetaRevision = committedManifest.metaRevision;
           committedMetaDigestFromServer = committedManifest.metaDigest;
@@ -6057,6 +6324,7 @@ export const FirestoreSyncService = {
           // Chỉ xóa outbox của các miền vừa đẩy SAU KHI giao dịch WorkspaceManifest thành công
           clearSyncedOutboxDomains(pushedDomains);
         } else {
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_manifest_write`, 0);
           lastAppliedCloudServerRev = remoteServerRev;
           lastAppliedCloudMetaRev = nextMetaRevision;
           lastAppliedCloudMetaDigest = expectedBaseline.metaDigest;
@@ -6105,15 +6373,18 @@ export const FirestoreSyncService = {
 
         if (shouldSyncPrefs) {
           try {
-            const prefRes = await syncUserPreferenceDoc(fbUser, activePrefKey, {
-              forcePull: forceRefresh
-            });
+            const prefRes = await runTrackedCloudPhase(`${passPrefix}_prefs`, () =>
+              syncUserPreferenceDoc(fbUser, activePrefKey, {
+                forcePull: forceRefresh
+              })
+            );
             if (prefRes.pulled) pulledChanges = true;
             if (prefRes.pushed) pushedChanges = true;
           } catch {
             // không chặn đồng bộ dữ liệu chính nếu lưu tùy biến lỗi mạng tạm thời
           }
         } else {
+          cloudTransferTracker.setPhaseExpected(`${passPrefix}_prefs`, 0);
           attachUserPreferencesListener(activePrefKey);
         }
 
@@ -7715,6 +7986,7 @@ export const FirestoreSyncService = {
     }
 
     cloudTransferTracker.begin();
+    const forcePrefix = `fp${++cloudSyncPhaseSeq}`;
     try {
       this.resetCircuitForManualRetry();
       emitCloudState({ status: 'connecting', quotaExceeded: false, errorMessage: null });
@@ -7729,7 +8001,10 @@ export const FirestoreSyncService = {
 
       const wsPath = `workspaces/${WORKSPACE_ID}`;
       const wsRef = doc(db, 'workspaces', WORKSPACE_ID);
-      const wsSnap = await safeGetDoc(wsRef, wsPath);
+      cloudTransferTracker.setPhaseExpected(`${forcePrefix}_manifest_read`, 1_024);
+      const wsSnap = await runTrackedCloudPhase(`${forcePrefix}_manifest_read`, () =>
+        safeGetDoc(wsRef, wsPath)
+      );
       if (!wsSnap.exists()) {
         return { success: false, message: 'Workspace không tồn tại trên Cloud.' };
       }
@@ -7738,36 +8013,67 @@ export const FirestoreSyncService = {
       ramChunkDigests = {};
       ramChunkDigestsUid = fbUser.uid;
 
+      const localUsersForEst = StorageService.getUsers();
+      const localWhsForEst = StorageService.getWarehouses();
+      const localOsdForEst = StorageService.getOsdReceipts();
+      const localMatsForEst = StorageService.getMaterials();
+      const localInbounds = StorageService.getInboundReceipts();
+      const localOutbounds = StorageService.getOutboundReceipts();
+
+      cloudTransferTracker.setPhaseExpected(
+        `${forcePrefix}_meta_push`,
+        3_072 + localUsersForEst.length * 450 + localWhsForEst.length * 360 + localOsdForEst.length * 760
+      );
+      cloudTransferTracker.setPhaseExpected(
+        `${forcePrefix}_mat_push`,
+        Math.max(1_024, localMatsForEst.length * 560)
+      );
+      cloudTransferTracker.setPhaseExpected(
+        `${forcePrefix}_in_push`,
+        estimateInboundReceiptListWriteBytes(localInbounds) + Math.max(1_024, localInbounds.length * 220)
+      );
+      cloudTransferTracker.setPhaseExpected(
+        `${forcePrefix}_out_push`,
+        estimateOutboundReceiptListWriteBytes(localOutbounds) + Math.max(1_024, localOutbounds.length * 220)
+      );
+      cloudTransferTracker.setPhaseExpected(`${forcePrefix}_manifest_write`, 2_500);
+
       // 1. Push Meta (Users + Warehouses + OSD + Tombstones)
-      const pushedMeta = await pushMetaToCloud(fbUser, {
-        pushUsers: true,
-        pushWarehouses: true,
-        pushTombstones: true,
-        pushOsd: true,
-        forceAll: true
-      });
+      const pushedMeta = await runTrackedCloudPhase(`${forcePrefix}_meta_push`, () =>
+        pushMetaToCloud(fbUser, {
+          pushUsers: true,
+          pushWarehouses: true,
+          pushTombstones: true,
+          pushOsd: true,
+          forceAll: true
+        })
+      );
 
       // 2. Push Materials
-      const pushedMats = await pushMaterialsToCloud(0, true);
+      const pushedMats = await runTrackedCloudPhase(`${forcePrefix}_mat_push`, () =>
+        pushMaterialsToCloud(0, true, `${forcePrefix}_mat_push`)
+      );
 
       // 3. Push Inbound Receipts (Bulk Siêu Tốc)
-      const localInbounds = StorageService.getInboundReceipts();
       const inMap = new Map<string, CloudReceiptIndexEntry>();
-      const updatedInEntries = await pushBulkInboundsToCloud(localInbounds);
-      for (let j = 0; j < localInbounds.length; j++) {
-        inMap.set(normKey(localInbounds[j].receiptCode || localInbounds[j].id), updatedInEntries[j]);
-      }
-      const inIdxRes = await writeReceiptIndexChunks('inbound', inMap, new Map(), 0, true);
+      const inIdxRes = await runTrackedCloudPhase(`${forcePrefix}_in_push`, async () => {
+        const updatedInEntries = await pushBulkInboundsToCloud(localInbounds);
+        for (let j = 0; j < localInbounds.length; j++) {
+          inMap.set(normKey(localInbounds[j].receiptCode || localInbounds[j].id), updatedInEntries[j]);
+        }
+        return await writeReceiptIndexChunks('inbound', inMap, new Map(), 0, true);
+      });
       const nextInboundIndexChunkCount = inIdxRes.chunkCount;
 
       // 4. Push Outbound Receipts (Bulk Siêu Tốc)
-      const localOutbounds = StorageService.getOutboundReceipts();
       const outMap = new Map<string, CloudReceiptIndexEntry>();
-      const updatedOutEntries = await pushBulkOutboundsToCloud(localOutbounds);
-      for (let j = 0; j < localOutbounds.length; j++) {
-        outMap.set(normKey(localOutbounds[j].issueCode || localOutbounds[j].id), updatedOutEntries[j]);
-      }
-      const outIdxRes = await writeReceiptIndexChunks('outbound', outMap, new Map(), 0, true);
+      const outIdxRes = await runTrackedCloudPhase(`${forcePrefix}_out_push`, async () => {
+        const updatedOutEntries = await pushBulkOutboundsToCloud(localOutbounds);
+        for (let j = 0; j < localOutbounds.length; j++) {
+          outMap.set(normKey(localOutbounds[j].issueCode || localOutbounds[j].id), updatedOutEntries[j]);
+        }
+        return await writeReceiptIndexChunks('outbound', outMap, new Map(), 0, true);
+      });
       const nextOutboundIndexChunkCount = outIdxRes.chunkCount;
 
       const finalUsers = StorageService.getUsers();
@@ -7806,36 +8112,38 @@ export const FirestoreSyncService = {
       };
 
       // 5. Update WorkspaceManifest atomically via Firestore Transaction
-      const committed = await commitManifestWithTransaction({
-        fbUser,
-        expectedBaseline: {
-          serverRevision: Number(wsData.serverRevision) || 0,
-          metaDigest: String(wsData.metaDigest || 'v2:0.0.0|0.0.0|0.0.0|0.0.0|0.0.0|0.0.0'),
-          materialsDigest: String(wsData.materialsDigest || '0:0:0:0')
-        },
-        localUpdate: {
-          touched: {
-            users: true,
-            warehouses: true,
-            tombstones: true,
-            osd: true,
-            inbound: true,
-            outbound: true,
-            materials: true
+      const committed = await runTrackedCloudPhase(`${forcePrefix}_manifest_write`, () =>
+        commitManifestWithTransaction({
+          fbUser,
+          expectedBaseline: {
+            serverRevision: Number(wsData.serverRevision) || 0,
+            metaDigest: String(wsData.metaDigest || 'v2:0.0.0|0.0.0|0.0.0|0.0.0|0.0.0|0.0.0'),
+            materialsDigest: String(wsData.materialsDigest || '0:0:0:0')
           },
-          metaDigest: fullMetaDigest || pushedMeta.metaDigest,
-          accountChunkCount: pushedMeta.accountChunkCount,
-          warehouseChunkCount: pushedMeta.warehouseChunkCount,
-          tombstoneChunkCount: pushedMeta.tombstoneChunkCount,
-          inboundIndexChunkCount: nextInboundIndexChunkCount,
-          outboundIndexChunkCount: nextOutboundIndexChunkCount,
-          materialsCount: pushedMats.materialsCount,
-          materialsChunkCount: pushedMats.materialsChunkCount,
-          materialsDigest: pushedMats.materialsDigest,
-          bumpMetaRevision: true
-        },
-        allowForceOverwrite: true
-      });
+          localUpdate: {
+            touched: {
+              users: true,
+              warehouses: true,
+              tombstones: true,
+              osd: true,
+              inbound: true,
+              outbound: true,
+              materials: true
+            },
+            metaDigest: fullMetaDigest || pushedMeta.metaDigest,
+            accountChunkCount: pushedMeta.accountChunkCount,
+            warehouseChunkCount: pushedMeta.warehouseChunkCount,
+            tombstoneChunkCount: pushedMeta.tombstoneChunkCount,
+            inboundIndexChunkCount: nextInboundIndexChunkCount,
+            outboundIndexChunkCount: nextOutboundIndexChunkCount,
+            materialsCount: pushedMats.materialsCount,
+            materialsChunkCount: pushedMats.materialsChunkCount,
+            materialsDigest: pushedMats.materialsDigest,
+            bumpMetaRevision: true
+          },
+          allowForceOverwrite: true
+        })
+      );
 
       clearSyncedOutboxDomains({
         users: true,

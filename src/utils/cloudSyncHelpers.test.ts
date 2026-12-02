@@ -60,6 +60,7 @@ import {
   formatManualCloudPauseNotice,
   determineCloudSyncToggleAction,
   formatSyncByteSize,
+  formatSyncProgressPair,
   mergeSyncTransferProgress,
   createSyncTransferTracker,
   type ManifestSnapshotLike
@@ -1498,36 +1499,89 @@ describe('cloudSyncHelpers', () => {
     assert.equal(formatSyncByteSize(25.4 * 1024 * 1024), '25.4 MB');
     assert.equal(formatSyncByteSize(1.25 * 1024 * 1024 * 1024), '1.25 GB');
 
+    assert.equal(
+      formatSyncProgressPair({
+        active: true,
+        totalBytes: 128 * 1024,
+        expectedTotalBytes: 1.45 * 1024 * 1024,
+        downloadedBytes: 128 * 1024,
+        uploadedBytes: 0
+      }),
+      '128 KB/1.45 MB'
+    );
+    // Clamps expectedTotalBytes up to totalBytes if actual transfer exceeds initial estimate
+    assert.equal(
+      formatSyncProgressPair({
+        active: true,
+        totalBytes: 2048,
+        expectedTotalBytes: 1024,
+        downloadedBytes: 2048,
+        uploadedBytes: 0
+      }),
+      '2.0 KB/2.0 KB'
+    );
+
     let fakeNow = 1000;
     const tracker = createSyncTransferTracker({ throttleMs: 50, nowFn: () => fakeNow });
-    const events: Array<{ active: boolean; totalBytes: number }> = [];
-    const unsub = tracker.subscribe((p) => events.push({ active: p.active, totalBytes: p.totalBytes }));
+    const events: Array<{ active: boolean; totalBytes: number; expectedTotalBytes: number }> = [];
+    const unsub = tracker.subscribe((p) =>
+      events.push({
+        active: p.active,
+        totalBytes: p.totalBytes,
+        expectedTotalBytes: p.expectedTotalBytes
+      })
+    );
 
-    // Ignore transfers recorded while idle
+    // Ignore transfers and expectations recorded while idle
     tracker.recordDownload(999);
+    tracker.setPhaseExpected('ignored', 5000);
+    tracker.addExpected(1000);
     assert.equal(tracker.getSnapshot().totalBytes, 0);
+    assert.equal(tracker.getSnapshot().expectedTotalBytes, 0);
 
     // Nested sessions reset only on outermost begin and deactivate only on outermost end
     tracker.begin();
     assert.equal(tracker.isActive(), true);
+    tracker.setPhaseExpected('manifest', 2048);
+    tracker.setPhaseExpected('receipts', 4096);
+    tracker.addExpected(512);
+    assert.equal(tracker.getSnapshot().expectedTotalBytes, 6656);
+
     tracker.recordDownload(2048);
     tracker.begin();
     fakeNow += 60;
     tracker.recordUpload(1024);
+    assert.equal(tracker.getTransferredBytes(), 3072);
+    // Updating a named phase replaces its previous budget cleanly
+    tracker.setPhaseExpected('manifest', 1024);
+    assert.equal(tracker.getSnapshot().expectedTotalBytes, 5632);
+
     tracker.end();
     assert.equal(tracker.isActive(), true);
     assert.deepEqual(tracker.getSnapshot(), {
       active: true,
       totalBytes: 3072,
+      expectedTotalBytes: 5632,
       downloadedBytes: 2048,
+      uploadedBytes: 1024
+    });
+
+    // If actual transferred exceeds sum of expected, expectedTotalBytes clamps >= totalBytes
+    tracker.recordDownload(4096);
+    assert.deepEqual(tracker.getSnapshot(), {
+      active: true,
+      totalBytes: 7168,
+      expectedTotalBytes: 7168,
+      downloadedBytes: 6144,
       uploadedBytes: 1024
     });
 
     tracker.end();
     assert.deepEqual(tracker.getSnapshot(), {
       active: false,
-      totalBytes: 3072,
-      downloadedBytes: 2048,
+      totalBytes: 7168,
+      expectedTotalBytes: 7168,
+      downloadedBytes: 6144,
       uploadedBytes: 1024
     });
 
@@ -1535,17 +1589,19 @@ describe('cloudSyncHelpers', () => {
     assert.deepEqual(tracker.getSnapshot(), {
       active: false,
       totalBytes: 0,
+      expectedTotalBytes: 0,
       downloadedBytes: 0,
       uploadedBytes: 0
     });
 
     const merged = mergeSyncTransferProgress(
-      { active: true, totalBytes: 300, downloadedBytes: 200, uploadedBytes: 100 },
-      { active: false, totalBytes: 700, downloadedBytes: 500, uploadedBytes: 200 }
+      { active: true, totalBytes: 300, expectedTotalBytes: 600, downloadedBytes: 200, uploadedBytes: 100 },
+      { active: false, totalBytes: 700, expectedTotalBytes: 400, downloadedBytes: 500, uploadedBytes: 200 }
     );
     assert.deepEqual(merged, {
       active: true,
       totalBytes: 1000,
+      expectedTotalBytes: 1000,
       downloadedBytes: 700,
       uploadedBytes: 300
     });
