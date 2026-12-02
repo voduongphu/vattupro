@@ -4502,7 +4502,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                     setDetailSearch(e.target.value);
                     setDetailPage(1);
                   }}
-                  placeholder="Tìm nhanh Mã vật tư, Tên vật tư, Mã lô, Bản vẽ trong phiếu xuất..."
+                  placeholder="Tìm nhanh Mã vật tư, Tên vật tư, Số kiện, Mã lô, Bản vẽ trong phiếu xuất..."
                   className="w-full pl-9 pr-4 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-xs focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none"
                 />
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3 sm:top-2.5" />
@@ -4510,12 +4510,13 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
 
               <div className="border border-slate-200 rounded-xl overflow-hidden">
                 <div className="max-h-[54dvh] overflow-x-auto overflow-y-auto">
-                  <table className="w-full min-w-[860px] text-left text-xs">
+                  <table className="w-full min-w-[960px] text-left text-xs">
                     <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200 sticky top-0">
                       <tr>
                         <th className="p-2.5 w-12 text-center">STT</th>
                         <th className="p-2.5">Mã Vật Tư</th>
                         <th className="p-2.5">Tên Vật Tư</th>
+                        <th className="p-2.5 text-center">Số Kiện (Package No.)</th>
                         <th className="p-2.5 text-center">Mã Lô</th>
                         <th className="p-2.5">Bản vẽ</th>
                         <th className="p-2.5 text-right">Số Lượng</th>
@@ -4527,13 +4528,15 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                     <tbody className="divide-y divide-slate-100">
                       {pagedDetailItems.length === 0 ? (
                         <tr>
-                          <td colSpan={9} className="p-8 text-center text-slate-400">
+                          <td colSpan={10} className="p-8 text-center text-slate-400">
                             Không tìm thấy mặt hàng phù hợp từ khóa.
                           </td>
                         </tr>
                       ) : (
                         pagedDetailItems.map((it, idx) => {
                           const globalIdx = (detailPage - 1) * detailPageSize + idx;
+                          const pkgText =
+                            it.packageNo && it.packageNo !== 'N/A' ? it.packageNo : '-';
                           const batchText =
                             it.batchCode && it.batchCode !== 'N/A' ? it.batchCode : '-';
                           const drawingText =
@@ -4548,6 +4551,9 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                               </td>
                               <td className="p-2.5 font-medium text-slate-900" data-user-content="true">
                                 {it.materialName}
+                              </td>
+                              <td className="p-2.5 text-center font-mono font-semibold text-indigo-700" data-user-content="true">
+                                {pkgText}
                               </td>
                               <td className="p-2.5 text-center font-mono text-slate-800" data-user-content="true">
                                 {batchText}
@@ -4581,6 +4587,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                         <td className="p-2.5 text-center uppercase whitespace-nowrap">
                           {deferredDetailSearch.trim() ? 'TỔNG CỘNG (LỌC)' : 'TỔNG CỘNG'}
                         </td>
+                        <td></td>
                         <td></td>
                         <td></td>
                         <td></td>

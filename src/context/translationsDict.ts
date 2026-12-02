@@ -265,6 +265,8 @@ export const COMPREHENSIVE_UI_PHRASES_EN: Record<string, string> = {
     'Quick search Material Code, Material Name, Batch No. in issue voucher...',
   'Tìm nhanh Mã vật tư, Tên vật tư, Mã lô, Bản vẽ trong phiếu xuất...':
     'Quick search Material Code, Material Name, Batch No., DWG no. in issue voucher...',
+  'Tìm nhanh Mã vật tư, Tên vật tư, Số kiện, Mã lô, Bản vẽ trong phiếu xuất...':
+    'Quick search Material Code, Material Name, Package No., Batch No., DWG no. in issue voucher...',
   'Người Nhận & Đơn Vị/Tổ/Nhóm': 'Receiver & Unit/Team',
   'Bộ Phận & Kho Xuất': 'Department & Issuing Warehouse',
   'Số PYC/PĐX & Lý Do Xuất': 'Request No. & Issue Purpose',
