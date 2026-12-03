@@ -11,6 +11,7 @@ interface PaginationBarProps {
   pageSizeOptions?: number[];
   itemLabel?: string;
   sticky?: boolean;
+  className?: string;
 }
 
 export const PaginationBar: React.FC<PaginationBarProps> = ({
@@ -21,7 +22,8 @@ export const PaginationBar: React.FC<PaginationBarProps> = ({
   onPageSizeChange,
   pageSizeOptions = [25, 50, 100, 200],
   itemLabel = 'dòng',
-  sticky = false
+  sticky = false,
+  className = ''
 }) => {
   const { language, t } = useLanguage();
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
@@ -58,7 +60,7 @@ export const PaginationBar: React.FC<PaginationBarProps> = ({
         sticky
           ? 'sticky bottom-0 z-[14] py-2 sm:py-3 gap-1.5 sm:gap-3 bg-slate-50/95 backdrop-blur-sm border-t border-slate-200 shadow-[0_-4px_12px_-4px_rgba(15,23,42,0.12)] print:static print:shadow-none'
           : 'py-3 gap-2.5 sm:gap-3 bg-slate-50/90 border-t border-slate-200/80'
-      }`}
+      }${className ? ` ${className}` : ''}`}
     >
       <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 sm:gap-3 text-slate-600 text-center sm:text-left">
         <span>

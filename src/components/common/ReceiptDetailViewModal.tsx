@@ -245,7 +245,8 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="p-4 sm:p-6 overflow-y-auto overscroll-contain space-y-4 flex-1">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+          <div className="p-4 sm:p-6 space-y-4">
           {inbound ? (
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs bg-slate-50 p-3.5 sm:p-4 rounded-xl border border-slate-200">
               <div>
@@ -359,10 +360,10 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
           </div>
 
           <div className="border border-slate-200 rounded-xl overflow-clip bg-white">
-            <div className="max-h-[54dvh] overflow-x-auto overflow-y-auto">
+            <div className="overflow-x-auto">
               {inbound ? (
                 <table className="w-full min-w-[980px] text-left text-xs">
-                  <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200 sticky top-0">
+                  <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
                     <tr>
                       <th className="p-2.5 w-12 text-center">STT</th>
                       <th className="p-2.5">Mã Vật Tư</th>
@@ -486,7 +487,7 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
                 </table>
               ) : (
                 <table className="w-full min-w-[960px] text-left text-xs">
-                  <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200 sticky top-0">
+                  <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
                     <tr>
                       <th className="p-2.5 w-12 text-center">STT</th>
                       <th className="p-2.5">Mã Vật Tư</th>
@@ -583,19 +584,20 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
                 </table>
               )}
             </div>
-
-            <PaginationBar
-              currentPage={safePage}
-              totalItems={totalItemsCount}
-              pageSize={detailPageSize}
-              onPageChange={setDetailPage}
-              onPageSizeChange={setDetailPageSize}
-              pageSizeOptions={[50, 100, 200]}
-              itemLabel="mục hàng"
-              sticky
-            />
+          </div>
           </div>
         </div>
+
+        <PaginationBar
+          currentPage={safePage}
+          totalItems={totalItemsCount}
+          pageSize={detailPageSize}
+          onPageChange={setDetailPage}
+          onPageSizeChange={setDetailPageSize}
+          pageSizeOptions={[50, 100, 200]}
+          itemLabel="mục hàng"
+          className="shrink-0 bg-slate-50 border-t border-slate-200 shadow-[0_-4px_12px_-4px_rgba(15,23,42,0.08)]"
+        />
       </div>
     </div>
   );
