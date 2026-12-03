@@ -2743,7 +2743,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
       )}
 
       {/* Outbound Receipts Table */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-clip">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[780px] text-left text-sm">
             <thead className="bg-slate-50/80 text-slate-600 border-b border-slate-200 text-xs font-semibold uppercase tracking-wider">
@@ -3004,6 +3004,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
           onPageSizeChange={setPageSize}
           pageSizeOptions={[25, 50, 100]}
           itemLabel="phiếu xuất"
+          sticky
         />
       </div>
 

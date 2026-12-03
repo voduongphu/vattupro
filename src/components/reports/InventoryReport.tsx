@@ -609,7 +609,7 @@ export const InventoryReport: React.FC = () => {
       </div>
 
       {/* Main Stock Report Table */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-clip">
         <div className="p-3.5 sm:p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <div className="font-bold text-slate-900 text-sm">
@@ -779,6 +779,7 @@ export const InventoryReport: React.FC = () => {
           onPageSizeChange={setPageSize}
           pageSizeOptions={[50, 100, 200]}
           itemLabel="bản ghi tồn kho"
+          sticky
         />
       </div>
 

@@ -1115,7 +1115,7 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
       </div>
 
       {/* Main OSD Table */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-clip">
         <div className="p-3.5 sm:p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
           <div className="font-bold text-slate-900 text-sm">
             Danh Sách Biên Bản OSD ({filteredOsdList.length.toLocaleString('vi-VN')} biên bản)
@@ -1338,6 +1338,7 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
           onPageSizeChange={setPageSize}
           pageSizeOptions={[25, 50, 100]}
           itemLabel="biên bản OSD"
+          sticky
         />
       </div>
 

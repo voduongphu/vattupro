@@ -10,6 +10,7 @@ interface PaginationBarProps {
   onPageSizeChange?: (size: number) => void;
   pageSizeOptions?: number[];
   itemLabel?: string;
+  sticky?: boolean;
 }
 
 export const PaginationBar: React.FC<PaginationBarProps> = ({
@@ -19,7 +20,8 @@ export const PaginationBar: React.FC<PaginationBarProps> = ({
   onPageChange,
   onPageSizeChange,
   pageSizeOptions = [25, 50, 100, 200],
-  itemLabel = 'dòng'
+  itemLabel = 'dòng',
+  sticky = false
 }) => {
   const { language, t } = useLanguage();
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
@@ -51,7 +53,13 @@ export const PaginationBar: React.FC<PaginationBarProps> = ({
   const visiblePages = getVisiblePages();
 
   return (
-    <div className="px-3 sm:px-4 py-3 bg-slate-50/90 border-t border-slate-200/80 flex flex-col sm:flex-row items-center justify-between gap-2.5 sm:gap-3 text-xs">
+    <div
+      className={`px-3 sm:px-4 flex flex-col sm:flex-row items-center justify-between text-xs ${
+        sticky
+          ? 'sticky bottom-0 z-[14] py-2 sm:py-3 gap-1.5 sm:gap-3 bg-slate-50/95 backdrop-blur-sm border-t border-slate-200 shadow-[0_-4px_12px_-4px_rgba(15,23,42,0.12)] print:static print:shadow-none'
+          : 'py-3 gap-2.5 sm:gap-3 bg-slate-50/90 border-t border-slate-200/80'
+      }`}
+    >
       <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 sm:gap-3 text-slate-600 text-center sm:text-left">
         <span>
           {language === 'en' ? 'Showing' : 'Hiển thị'}{' '}
