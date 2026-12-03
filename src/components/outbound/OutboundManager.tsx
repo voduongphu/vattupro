@@ -4087,7 +4087,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
             onClose={() => setIsPickStockOpen(false)}
           />
           <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-[95vw] 2xl:max-w-[1680px] max-h-[92dvh] flex flex-col overflow-hidden animate-in zoom-in-95">
-            <div className="p-3.5 sm:p-4 border-b border-slate-100 bg-slate-50 flex items-center justify-between gap-2">
+            <div className="shrink-0 p-3.5 sm:p-4 border-b border-slate-100 bg-slate-50 flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <h4 className="font-bold text-slate-900 text-sm sm:text-base truncate">
                   Chọn Hàng Hóa Từ Tồn Kho Khả Dụng
@@ -4099,7 +4099,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
               <ModalCloseButton onClick={() => setIsPickStockOpen(false)} />
             </div>
 
-            <div className="p-3.5 sm:p-4 border-b border-slate-100 flex flex-col sm:flex-row gap-2.5">
+            <div className="shrink-0 p-3.5 sm:p-4 border-b border-slate-100 flex flex-col sm:flex-row gap-2.5">
               <div className="relative flex-1">
                 <input
                   type="text"
@@ -4140,9 +4140,9 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
             <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
               <div className="p-3.5 sm:p-4">
               <div className="border border-slate-200 rounded-xl overflow-clip bg-white">
-                <div className="max-h-[58dvh] overflow-x-auto overflow-y-auto overscroll-contain">
+                <div className="overflow-x-auto">
                   <table className="w-full min-w-[1080px] text-left text-xs">
-                    <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200 sticky top-0 z-10">
+                    <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
                       <tr>
                         <th className="p-3 whitespace-nowrap min-w-[140px]">Mã Vật Tư</th>
                         <th className="p-3 min-w-[280px]">Tên Vật Tư</th>
@@ -4293,22 +4293,22 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                     </tbody>
                   </table>
                 </div>
-
-                <PaginationBar
-                  currentPage={stockPage}
-                  totalItems={availableStockForPicker.length}
-                  pageSize={stockPageSize}
-                  onPageChange={setStockPage}
-                  onPageSizeChange={setStockPageSize}
-                  pageSizeOptions={[50, 100, 200]}
-                  itemLabel="mặt hàng tồn"
-                  sticky
-                />
               </div>
               </div>
             </div>
 
-            <div className="p-3.5 sm:p-4 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <PaginationBar
+              currentPage={stockPage}
+              totalItems={availableStockForPicker.length}
+              pageSize={stockPageSize}
+              onPageChange={setStockPage}
+              onPageSizeChange={setStockPageSize}
+              pageSizeOptions={[50, 100, 200]}
+              itemLabel="mặt hàng tồn"
+              className="shrink-0 bg-white border-t border-slate-200 shadow-[0_-4px_12px_-4px_rgba(15,23,42,0.06)]"
+            />
+
+            <div className="shrink-0 p-3.5 sm:p-4 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div className="text-xs text-slate-600 flex flex-wrap items-center gap-1.5">
                 <span>
                   Đã chọn trong phiếu xuất:{' '}
