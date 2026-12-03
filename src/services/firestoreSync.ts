@@ -1,6 +1,7 @@
 import {
   doc,
   getDoc,
+  getDocFromServer,
   setDoc,
   updateDoc,
   writeBatch,
@@ -151,6 +152,11 @@ import {
   type ManifestSnapshotLike,
   type DomainSyncPlan
 } from '../utils/cloudSyncHelpers';
+import {
+  evaluateRemoteSessionState,
+  getClientSessionIssuedAtMs,
+  resolveConsistentSessionKey
+} from '../utils/sessionLockHelpers';
 
 export type CloudConnectionStatus =
   | 'initializing'
@@ -649,6 +655,14 @@ let externalOnRemoteWorkspaceChange: (() => void) | null = null;
 let externalOnRemoteSessionSnapshot: ((remoteData: Record<string, any>) => void) | null = null;
 let externalOnRemoteOsdChange: ((remoteOsd: OsdReceipt[]) => void) | null = null;
 let externalIsLocalSessionStillActive: ((sessionToken: string) => boolean) | null = null;
+let externalOnCloudSessionReady: (() => void) | null = null;
+let externalOnForceKickSession:
+  | ((kick: {
+      reason: 'replaced' | 'disabled' | 'force_logout';
+      deviceLabel?: string;
+      loginAt?: string;
+    }) => void)
+  | null = null;
 
 const revokedCloudSessionTokens = new Set<string>();
 const authReadyWaiters = new Set<() => void>();
@@ -1071,6 +1085,66 @@ async function safeGetDoc(
     if (!snap.metadata?.fromCache) {
       activeCloudWatchdog?.markConnected();
     }
+    if (cloudTransferTracker.isActive()) {
+      const readBytes = snap.exists()
+        ? estimateFirestoreValueBytes(snap.data()) + estimateUtf8ByteLength(pathLabel) + 64
+        : estimateUtf8ByteLength(pathLabel) + 64;
+      cloudTransferTracker.recordDownload(readBytes);
+    }
+    if (snap.exists()) {
+      knownExistingPaths.add(ref.path);
+    } else {
+      knownExistingPaths.delete(ref.path);
+    }
+    return snap;
+  } catch (err) {
+    if (isSyncAbortedError(err)) {
+      throw err;
+    }
+    if (isQuotaExceededError(err)) {
+      notifyFirestoreQuotaExceeded(300_000, err);
+    }
+    if (isPermissionError(err)) {
+      handleFirestoreError(err, OperationType.GET, pathLabel);
+    }
+    throw err;
+  }
+}
+
+async function safeGetDocFromServer(
+  ref: DocumentReference,
+  pathLabel: string,
+  timeoutMs?: number,
+  maxRetries?: number
+) {
+  throwIfActiveSyncAborted();
+  const cfg = getCloudFetchConfig();
+  const effectiveTimeoutMs = getDeadlineStepTimeout(timeoutMs ?? cfg.readTimeoutMs);
+  const effectiveRetries = maxRetries ?? cfg.maxReadRetries;
+
+  try {
+    const abortOpts = getSyncAbortOptions();
+    const snap = await retryAsyncWithBackoff(
+      () =>
+        withAsyncTimeout(
+          getDocFromServer(ref),
+          getDeadlineStepTimeout(effectiveTimeoutMs),
+          'Kết nối Cloud Firestore phản hồi quá chậm. Vui lòng kiểm tra mạng và thử lại.',
+          abortOpts
+        ),
+      {
+        maxRetries: effectiveRetries,
+        baseDelayMs: cfg.retryBaseDelayMs,
+        shouldRetry: (err) =>
+          !isSyncAbortedError(err) &&
+          !isQuotaExceededError(err) &&
+          !isPermissionError(err) &&
+          isRetryableCloudReadError(err),
+        ...abortOpts
+      }
+    );
+    clearFirestoreQuotaExhaustedFlag();
+    activeCloudWatchdog?.markConnected();
     if (cloudTransferTracker.isActive()) {
       const readBytes = snap.exists()
         ? estimateFirestoreValueBytes(snap.data()) + estimateUtf8ByteLength(pathLabel) + 64
@@ -2080,11 +2154,15 @@ function deserializeOutboundItem(m: Record<string, any>): OutboundItemDetail {
 // ============================================================================
 async function ensureWorkspaceReady(
   fbUser: FirebaseUser,
-  options?: { readTimeoutMs?: number; maxRetries?: number }
+  options?: { readTimeoutMs?: number; maxRetries?: number; bypassPaused?: boolean }
 ): Promise<boolean> {
-  throwIfActiveSyncAborted();
-  if (cloudConnectionPaused) {
-    return false;
+  if (!options?.bypassPaused) {
+    throwIfActiveSyncAborted();
+    if (cloudConnectionPaused) {
+      return false;
+    }
+  } else if (cloudConnectionPaused && !isFirestoreQuotaExhausted() && !isFirestoreCircuitOpen()) {
+    unpauseForManualRetry();
   }
   if (isFirestoreCircuitOpen()) {
     if (isFirestoreQuotaExhausted()) {
@@ -4050,11 +4128,19 @@ export const FirestoreSyncService = {
     onRemoteSessionSnapshot: (remoteData: Record<string, any>) => void;
     onRemoteOsdChange?: (remoteOsd: OsdReceipt[]) => void;
     isLocalSessionStillActive?: (sessionToken: string) => boolean;
+    onCloudSessionReady?: () => void;
+    onForceKickSession?: (kick: {
+      reason: 'replaced' | 'disabled' | 'force_logout';
+      deviceLabel?: string;
+      loginAt?: string;
+    }) => void;
   }): void {
     externalOnRemoteWorkspaceChange = callbacks.onRemoteWorkspaceChange;
     externalOnRemoteSessionSnapshot = callbacks.onRemoteSessionSnapshot;
     externalOnRemoteOsdChange = callbacks.onRemoteOsdChange || null;
     externalIsLocalSessionStillActive = callbacks.isLocalSessionStillActive || null;
+    externalOnCloudSessionReady = callbacks.onCloudSessionReady || null;
+    externalOnForceKickSession = callbacks.onForceKickSession || null;
 
     onAuthStateChanged(auth, async (fbUser) => {
       if (!fbUser) {
@@ -4140,11 +4226,7 @@ export const FirestoreSyncService = {
         });
         if (!ok) {
           consecutiveCloudFailures += 1;
-          if (
-            isFirestoreQuotaExhausted() ||
-            consecutiveCloudFailures >= 2 ||
-            isLikelyMobileDevice()
-          ) {
+          if (isFirestoreQuotaExhausted() || consecutiveCloudFailures >= 2) {
             pauseCloudConnection(
               currentState.errorMessage || 'Không thể khởi tạo không gian làm việc Google Cloud Firestore.',
               { quotaExceeded: isFirestoreQuotaExhausted() }
@@ -4163,6 +4245,7 @@ export const FirestoreSyncService = {
         });
         if (fbUser.email) {
           this.watchActiveSession(fbUser.email);
+          externalOnCloudSessionReady?.();
         }
         // Chỉ kích hoạt đối chiếu ngay nếu đang có thay đổi cục bộ chưa đẩy;
         // mọi thay đổi từ Cloud sẽ được onSnapshot của workspace trigger tự động qua SyncService.
@@ -4442,7 +4525,10 @@ export const FirestoreSyncService = {
   isWatchingSession(userKey?: string | null): boolean {
     if (!sessionUnsub) return false;
     if (!userKey) return true;
-    const canonicalKey = canonicalUserSessionKey(userKey);
+    const canonicalKey = resolveConsistentSessionKey({
+      fallbackKey: userKey,
+      firebaseEmail: auth.currentUser?.email
+    });
     return watchedSessionDocId === makeSafeDocId('sess', canonicalKey);
   },
 
@@ -4882,7 +4968,10 @@ export const FirestoreSyncService = {
       return;
     }
 
-    const canonicalKey = canonicalUserSessionKey(userKey);
+    const canonicalKey = resolveConsistentSessionKey({
+      fallbackKey: userKey,
+      firebaseEmail: fbUser.email
+    });
     const sessionDocId = makeSafeDocId('sess', canonicalKey);
     if (sessionUnsub && watchedSessionDocId === sessionDocId) return;
 
@@ -4902,6 +4991,12 @@ export const FirestoreSyncService = {
         externalOnRemoteSessionSnapshot?.(snap.data());
       },
       (err) => {
+        if (sessionUnsub) {
+          sessionUnsub = null;
+        }
+        if (watchedSessionDocId === sessionDocId) {
+          watchedSessionDocId = null;
+        }
         try {
           handleFirestoreError(err, OperationType.GET, sessPath);
         } catch {
@@ -6610,7 +6705,7 @@ export const FirestoreSyncService = {
   async syncActiveSessionToCloudIfConnected(session: ActiveUserSession): Promise<void> {
     if (!isSessionStillValidLocally(session.sessionToken)) return;
     const fbUser = auth.currentUser;
-    if (!fbUser || !fbUser.emailVerified) return;
+    if (!fbUser || !fbUser.emailVerified || isFirestoreCircuitOpen()) return;
     const ok = await ensureWorkspaceReady(fbUser);
     if (!ok || !isSessionStillValidLocally(session.sessionToken)) return;
 
@@ -6620,68 +6715,143 @@ export const FirestoreSyncService = {
       errorMessage: null
     });
 
-    const userKey = canonicalUserSessionKey(session.userKey || session.username);
+    const localUsers = StorageService.getUsers();
+    const matchedUser = localUsers.find(
+      (u) =>
+        u.id === session.userId ||
+        normUserKey(u.username) === normUserKey(session.username) ||
+        normUserKey(u.username) === normUserKey(session.userKey)
+    );
+    const userKey = resolveConsistentSessionKey({
+      user: matchedUser,
+      fallbackKey: session.userKey || session.username,
+      firebaseEmail: fbUser.email
+    });
     const sessionDocId = makeSafeDocId('sess', userKey);
     const sessPath = `workspaces/${WORKSPACE_ID}/sessions/${sessionDocId}`;
     const sessRef = doc(db, 'workspaces', WORKSPACE_ID, 'sessions', sessionDocId);
-    const existingSnap = await safeGetDoc(sessRef, sessPath);
+
+    const existingSnap = await safeGetDocFromServer(sessRef, sessPath);
     if (!isSessionStillValidLocally(session.sessionToken)) return;
 
     const prev = existingSnap.exists() ? existingSnap.data() : null;
     const nowMs = Date.now();
-    const prevToken = String(prev?.sessionToken || '');
+    const preEval = evaluateRemoteSessionState({
+      localSession: session,
+      localUser: matchedUser,
+      remoteData: prev,
+      revokedTokens: revokedCloudSessionTokens,
+      mode: 'sync_claim'
+    });
 
-    // Nếu đám mây đã ghi nhận đúng mã phiên này và nhịp tim còn rất mới thì không cần ghi lặp lại
-    if (prevToken === session.sessionToken) {
-      if (isSessionHeartbeatFresh(nowMs, Number(prev?.lastSeenAt) || 0, 20_000)) {
+    if (preEval.action === 'kick') {
+      externalOnForceKickSession?.({
+        reason: preEval.reason || 'replaced',
+        deviceLabel: preEval.deviceLabel,
+        loginAt: preEval.loginAt
+      });
+      if (!externalOnForceKickSession && prev) {
+        externalOnRemoteSessionSnapshot?.(prev);
+      }
+      return;
+    }
+
+    if (preEval.action === 'valid') {
+      if (isSessionHeartbeatFresh(nowMs, Number(prev?.lastSeenAt) || 0, 60 * 60 * 1000)) {
         this.watchActiveSession(userKey);
         return;
       }
     }
 
-    // NẾU ĐÁM MÂY ĐANG CÓ MÃ PHIÊN KHÁC:
-    if (prev && prevToken && prevToken !== session.sessionToken) {
-      // Nếu thiết bị khác đang giữ phiên hoạt động trên đám mây:
-      if (prev.deviceId && prev.deviceId !== session.deviceId) {
-        externalOnRemoteSessionSnapshot?.(prev);
-        return;
+    const txOutcome = await withAsyncTimeout(
+      runTransaction(db, async (tx) => {
+        const txSnap = await tx.get(sessRef);
+        const txPrev = txSnap.exists() ? txSnap.data() : null;
+        const txEval = evaluateRemoteSessionState({
+          localSession: session,
+          localUser: matchedUser,
+          remoteData: txPrev,
+          revokedTokens: revokedCloudSessionTokens,
+          mode: 'sync_claim'
+        });
+
+        if (txEval.action === 'kick') {
+          return { outcome: 'kick' as const, evalRes: txEval, raw: txPrev };
+        }
+
+        const txNow = Date.now();
+        if (txEval.action === 'valid' && txSnap.exists()) {
+          if (!isSessionHeartbeatFresh(txNow, Number(txPrev?.lastSeenAt) || 0, 60 * 60 * 1000)) {
+            tx.update(sessRef, {
+              lastSeenAt: txNow,
+              updatedByUid: fbUser.uid,
+              updatedAt: serverTimestamp()
+            });
+          }
+          return { outcome: 'valid' as const };
+        }
+
+        const prevToken = String(txPrev?.sessionToken || '');
+        if (prevToken && prevToken !== session.sessionToken) {
+          rememberRevokedCloudToken(prevToken);
+        }
+
+        const myIssued = getClientSessionIssuedAtMs(session);
+        const monotonicIssued =
+          prevToken === session.sessionToken
+            ? Number(txPrev?.issuedAtMs) || myIssued || txNow
+            : Math.max(
+                myIssued || txNow,
+                (Number(txPrev?.issuedAtMs) || 0) + 1,
+                (Number(txPrev?.revokedBeforeMs) || 0) + 1
+              );
+
+        const mutablePayload = {
+          userKey: cleanStr(userKey, 160, 'user'),
+          userId: cleanStr(session.userId, 160, 'user-0'),
+          username: cleanStr(session.username, 160, 'user'),
+          sessionToken: cleanStr(session.sessionToken, 200, ''),
+          issuedAtMs: monotonicIssued,
+          deviceId: cleanStr(session.deviceId, 160, ''),
+          deviceLabel: cleanStr(session.deviceLabel, 200, 'Thiết bị Web'),
+          loginAt: cleanStr(session.loginAt, 64, new Date(txNow).toISOString()),
+          lastSeenAt: txNow,
+          revokedBeforeMs: cleanNum(txPrev?.revokedBeforeMs, 0),
+          forceLogoutDeviceLabel: cleanStr(txPrev?.forceLogoutDeviceLabel, 200, ''),
+          forceLogoutAt: cleanStr(txPrev?.forceLogoutAt, 64, ''),
+          updatedByUid: fbUser.uid,
+          updatedAt: serverTimestamp()
+        };
+
+        if (txSnap.exists()) {
+          tx.update(sessRef, mutablePayload);
+        } else {
+          tx.set(sessRef, {
+            workspaceId: WORKSPACE_ID,
+            sessionDocId,
+            ...mutablePayload,
+            createdAt: serverTimestamp()
+          });
+        }
+        return { outcome: 'claimed' as const };
+      }),
+      getCloudFetchConfig().readTimeoutMs,
+      'Kết nối Cloud Firestore phản hồi quá chậm khi đồng bộ phiên.'
+    );
+
+    if (txOutcome.outcome === 'kick') {
+      externalOnForceKickSession?.({
+        reason: txOutcome.evalRes.reason || 'replaced',
+        deviceLabel: txOutcome.evalRes.deviceLabel,
+        loginAt: txOutcome.evalRes.loginAt
+      });
+      if (!externalOnForceKickSession && txOutcome.raw) {
+        externalOnRemoteSessionSnapshot?.(txOutcome.raw);
       }
-      rememberRevokedCloudToken(prevToken);
+      return;
     }
 
-    const monotonicIssued =
-      prevToken === session.sessionToken
-        ? Number(prev?.issuedAtMs) || Number(session.issuedAtMs) || nowMs
-        : Math.max(
-            Number(session.issuedAtMs) || nowMs,
-            (Number(prev?.issuedAtMs) || 0) + 1,
-            (Number(prev?.revokedBeforeMs) || 0) + 1
-          );
-
-    if (!isSessionStillValidLocally(session.sessionToken)) return;
-
-    await writeSingleProtectedDoc(
-      sessRef,
-      sessPath,
-      {
-        workspaceId: WORKSPACE_ID,
-        sessionDocId,
-        userKey: cleanStr(userKey, 160, 'user')
-      },
-      {
-        userId: cleanStr(session.userId, 160, 'user-0'),
-        username: cleanStr(session.username, 160, 'user'),
-        sessionToken: cleanStr(session.sessionToken, 200, ''),
-        issuedAtMs: monotonicIssued,
-        deviceId: cleanStr(session.deviceId, 160, ''),
-        deviceLabel: cleanStr(session.deviceLabel, 200, 'Thiết bị Web'),
-        loginAt: cleanStr(session.loginAt, 64, new Date(nowMs).toISOString()),
-        lastSeenAt: nowMs,
-        revokedBeforeMs: cleanNum(prev?.revokedBeforeMs, 0),
-        forceLogoutDeviceLabel: cleanStr(prev?.forceLogoutDeviceLabel, 200, ''),
-        forceLogoutAt: cleanStr(prev?.forceLogoutAt, 64, '')
-      }
-    );
+    knownExistingPaths.add(sessRef.path);
     if (isSessionStillValidLocally(session.sessionToken)) {
       this.watchActiveSession(userKey);
     }
@@ -6705,8 +6875,12 @@ export const FirestoreSyncService = {
   }> {
     try {
       const fbUser = auth.currentUser;
-      if (!fbUser || !fbUser.emailVerified) {
+      if (!fbUser || !fbUser.emailVerified || isFirestoreCircuitOpen()) {
         return { handled: false, success: false, message: '' };
+      }
+
+      if (cloudConnectionPaused && !isFirestoreQuotaExhausted()) {
+        unpauseForManualRetry();
       }
 
       const tokenOk = await ensureValidFirebaseAuthToken(fbUser);
@@ -6714,14 +6888,14 @@ export const FirestoreSyncService = {
         return { handled: false, success: false, message: '' };
       }
 
-      const ok = await ensureWorkspaceReady(fbUser);
+      const ok = await ensureWorkspaceReady(fbUser, { bypassPaused: true });
       if (!ok) {
         return { handled: false, success: false, message: '' };
       }
 
       // Chỉ tải accounts/tombstones từ Cloud khi digest miền người dùng hoặc tombstone có thay đổi
       const wsRef = doc(db, 'workspaces', WORKSPACE_ID);
-      const wsSnap = await safeGetDoc(wsRef, `workspaces/${WORKSPACE_ID}`);
+      const wsSnap = await safeGetDocFromServer(wsRef, `workspaces/${WORKSPACE_ID}`);
       if (wsSnap.exists()) {
         const wsManifest = wsSnap.data() as WorkspaceManifestDoc;
         cachedWsManifest = { data: wsManifest, atMs: Date.now() };
@@ -6770,106 +6944,136 @@ export const FirestoreSyncService = {
         };
       }
 
-      const userKey = canonicalUserSessionKey(matched);
+      const userKey = resolveConsistentSessionKey({
+        user: matched,
+        firebaseEmail: fbUser.email
+      });
       const sessionDocId = makeSafeDocId('sess', userKey);
-      const sessPath = `workspaces/${WORKSPACE_ID}/sessions/${sessionDocId}`;
       const sessRef = doc(db, 'workspaces', WORKSPACE_ID, 'sessions', sessionDocId);
-      const sessSnap = await safeGetDoc(sessRef, sessPath);
-      const nowMs = Date.now();
-      const nowIso = new Date(nowMs).toISOString();
 
-      let prevActive: ActiveUserSession | undefined;
-      let prevIssued = 0;
-      let prevRevoked = Number(matched.sessionRevokedAt) || 0;
+      const txResult = await withAsyncTimeout(
+        runTransaction(db, async (tx) => {
+          const sessSnap = await tx.get(sessRef);
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
 
-      if (sessSnap.exists()) {
-        const d = sessSnap.data();
-        prevIssued = Number(d.issuedAtMs) || 0;
-        prevRevoked = Math.max(prevRevoked, Number(d.revokedBeforeMs) || 0);
-        const existingToken = String(d.sessionToken || '');
-        const hasToken = Boolean(existingToken) && !revokedCloudSessionTokens.has(existingToken);
-        const isFresh = isSessionHeartbeatFresh(
-          nowMs,
-          Number(d.lastSeenAt) || Number(d.issuedAtMs) || 0,
-          ACTIVE_SESSION_TTL_MS
-        );
-        const isUnrevoked = prevRevoked === 0 || prevIssued > prevRevoked;
-        if (hasToken && isFresh && isUnrevoked) {
-          prevActive = {
-            userId: String(d.userId || matched.id),
-            username: String(d.username || matched.username),
+          let prevActive: ActiveUserSession | undefined;
+          let prevIssued = 0;
+          let prevRevoked = Number(matched.sessionRevokedAt) || 0;
+
+          if (sessSnap.exists()) {
+            const d = sessSnap.data();
+            prevIssued = Number(d.issuedAtMs) || 0;
+            prevRevoked = Math.max(prevRevoked, Number(d.revokedBeforeMs) || 0);
+            const existingToken = String(d.sessionToken || '');
+            const hasToken = Boolean(existingToken) && !revokedCloudSessionTokens.has(existingToken);
+            const isFresh = isSessionHeartbeatFresh(
+              nowMs,
+              Number(d.lastSeenAt) || Number(d.issuedAtMs) || 0,
+              ACTIVE_SESSION_TTL_MS
+            );
+            const isUnrevoked = prevRevoked === 0 || prevIssued > prevRevoked;
+            if (hasToken && isFresh && isUnrevoked) {
+              prevActive = {
+                userId: String(d.userId || matched.id),
+                username: String(d.username || matched.username),
+                userKey,
+                sessionToken: existingToken,
+                issuedAtMs: prevIssued,
+                deviceId: String(d.deviceId || ''),
+                deviceLabel: String(d.deviceLabel || 'Thiết bị khác'),
+                loginAt: String(d.loginAt || nowIso),
+                lastSeenAt: Number(d.lastSeenAt) || nowMs
+              };
+            }
+          }
+
+          if (prevActive && !forceLogoutOtherDevice && prevActive.deviceId !== deviceId) {
+            return {
+              conflict: true as const,
+              activeSession: prevActive
+            };
+          }
+
+          if (prevActive?.sessionToken) {
+            rememberRevokedCloudToken(prevActive.sessionToken);
+          }
+
+          const monotonicIssued = Math.max(nowMs, prevIssued + 2, prevRevoked + 2);
+          const newToken = `cloud.${monotonicIssued}.${Math.random().toString(36).slice(2, 12)}`;
+          const nextRevokedBefore = forceLogoutOtherDevice ? monotonicIssued - 1 : prevRevoked;
+
+          const newSession: ActiveUserSession = {
+            userId: matched.id,
+            username: matched.username,
             userKey,
-            sessionToken: existingToken,
-            issuedAtMs: prevIssued,
-            deviceId: String(d.deviceId || ''),
-            deviceLabel: String(d.deviceLabel || 'Thiết bị khác'),
-            loginAt: String(d.loginAt || nowIso),
-            lastSeenAt: Number(d.lastSeenAt) || nowMs
+            sessionToken: newToken,
+            issuedAtMs: monotonicIssued,
+            deviceId,
+            deviceLabel,
+            loginAt: nowIso,
+            lastSeenAt: nowMs
           };
-        }
-      }
 
-      if (prevActive && !forceLogoutOtherDevice && prevActive.deviceId !== deviceId) {
+          const sessionMutablePayload = {
+            userKey: cleanStr(userKey, 160, 'user'),
+            userId: cleanStr(matched.id, 160, 'user-0'),
+            username: cleanStr(matched.username, 160, 'user'),
+            sessionToken: newToken,
+            issuedAtMs: monotonicIssued,
+            deviceId: cleanStr(deviceId, 160, ''),
+            deviceLabel: cleanStr(deviceLabel, 200, 'Thiết bị Web'),
+            loginAt: nowIso,
+            lastSeenAt: nowMs,
+            revokedBeforeMs: cleanNum(nextRevokedBefore, 0),
+            forceLogoutDeviceLabel: forceLogoutOtherDevice ? cleanStr(deviceLabel, 200, '') : '',
+            forceLogoutAt: forceLogoutOtherDevice ? nowIso : '',
+            updatedByUid: fbUser.uid,
+            updatedAt: serverTimestamp()
+          };
+
+          if (sessSnap.exists()) {
+            tx.update(sessRef, sessionMutablePayload);
+          } else {
+            tx.set(sessRef, {
+              workspaceId: WORKSPACE_ID,
+              sessionDocId,
+              ...sessionMutablePayload,
+              createdAt: serverTimestamp()
+            });
+          }
+
+          return {
+            conflict: false as const,
+            newSession,
+            prevActive,
+            nextRevokedBefore,
+            nowIso
+          };
+        }),
+        getCloudFetchConfig().readTimeoutMs,
+        'Kết nối Cloud Firestore phản hồi quá chậm khi xác thực phiên.'
+      );
+
+      if (txResult.conflict) {
         return {
           handled: true,
           success: false,
           conflict: true,
-          activeSession: prevActive,
-          message: `Tài khoản "${matched.username}" đang đăng nhập trên ${prevActive.deviceLabel || 'thiết bị khác'}. Không cho phép một tài khoản đăng nhập cùng lúc trên 2 thiết bị. Bạn có muốn đăng xuất thiết bị kia từ xa để đăng nhập tại đây không?`
+          activeSession: txResult.activeSession,
+          message: `Tài khoản "${matched.username}" đang đăng nhập trên ${txResult.activeSession.deviceLabel || 'thiết bị khác'}. Không cho phép một tài khoản đăng nhập cùng lúc trên 2 thiết bị. Bạn có muốn đăng xuất thiết bị kia từ xa để đăng nhập tại đây không?`
         };
       }
 
-      if (prevActive?.sessionToken) {
-        rememberRevokedCloudToken(prevActive.sessionToken);
-      }
-
-      const monotonicIssued = Math.max(nowMs, prevIssued + 2, prevRevoked + 2);
-      const newToken = `cloud.${monotonicIssued}.${Math.random().toString(36).slice(2, 12)}`;
-      const nextRevokedBefore = forceLogoutOtherDevice ? monotonicIssued - 1 : prevRevoked;
-
-      const newSession: ActiveUserSession = {
-        userId: matched.id,
-        username: matched.username,
-        userKey,
-        sessionToken: newToken,
-        issuedAtMs: monotonicIssued,
-        deviceId,
-        deviceLabel,
-        loginAt: nowIso,
-        lastSeenAt: nowMs
-      };
-
-      await writeSingleProtectedDoc(
-        sessRef,
-        sessPath,
-        {
-          workspaceId: WORKSPACE_ID,
-          sessionDocId,
-          userKey: cleanStr(userKey, 160, 'user')
-        },
-        {
-          userKey: cleanStr(userKey, 160, 'user'),
-          userId: cleanStr(matched.id, 160, 'user-0'),
-          username: cleanStr(matched.username, 160, 'user'),
-          sessionToken: newToken,
-          issuedAtMs: monotonicIssued,
-          deviceId: cleanStr(deviceId, 160, ''),
-          deviceLabel: cleanStr(deviceLabel, 200, 'Thiết bị Web'),
-          loginAt: nowIso,
-          lastSeenAt: nowMs,
-          revokedBeforeMs: cleanNum(nextRevokedBefore, 0),
-          forceLogoutDeviceLabel: forceLogoutOtherDevice ? cleanStr(deviceLabel, 200, '') : '',
-          forceLogoutAt: forceLogoutOtherDevice ? nowIso : ''
-        }
-      );
+      knownExistingPaths.add(sessRef.path);
 
       const updatedFromStore =
         StorageService.updateUser(
           matched.id,
           {
-            lastLogin: nowIso,
+            lastLogin: txResult.nowIso,
             sessionRevokedAt: forceLogoutOtherDevice
-              ? Math.max(Number(matched.sessionRevokedAt) || 0, nextRevokedBefore)
+              ? Math.max(Number(matched.sessionRevokedAt) || 0, txResult.nextRevokedBefore)
               : matched.sessionRevokedAt
           },
           {
@@ -6878,7 +7082,7 @@ export const FirestoreSyncService = {
           }
         ) || {
           ...matched,
-          lastLogin: nowIso
+          lastLogin: txResult.nowIso
         };
 
       emitCloudState({ status: 'connected', errorMessage: null });
@@ -6888,8 +7092,11 @@ export const FirestoreSyncService = {
         handled: true,
         success: true,
         user: updatedFromStore,
-        session: newSession,
-        replacedSession: prevActive && prevActive.deviceId !== deviceId ? prevActive : undefined,
+        session: txResult.newSession,
+        replacedSession:
+          txResult.prevActive && txResult.prevActive.deviceId !== deviceId
+            ? txResult.prevActive
+            : undefined,
         message: 'Đăng nhập & đồng bộ đám mây thành công!'
       };
     } catch (err) {
@@ -6903,7 +7110,7 @@ export const FirestoreSyncService = {
     deviceId: string,
     deviceLabel: string,
     forceLogoutOtherDevice: boolean,
-    timeoutMs = 6000
+    timeoutMs = 12000
   ): Promise<{
     handled: boolean;
     success: boolean;
@@ -6920,9 +7127,13 @@ export const FirestoreSyncService = {
       return { handled: false, success: false, message: '' };
     }
 
+    if (cloudConnectionPaused && !isFirestoreQuotaExhausted()) {
+      unpauseForManualRetry();
+    }
+
     let timedOut = false;
-    const effectiveTimeoutMs = Math.max(1500, Math.min(timeoutMs, 15000));
-    const fastReadTimeoutMs = Math.min(effectiveTimeoutMs, 4500);
+    const effectiveTimeoutMs = Math.max(4000, Math.min(timeoutMs, 22000));
+    const fastReadTimeoutMs = Math.min(effectiveTimeoutMs, isLikelyMobileDevice() ? 9000 : 7000);
     const attemptId = ++activeInteractiveAuthAttemptId;
 
     const executeFastCloudLogin = async (): Promise<{
@@ -6940,7 +7151,7 @@ export const FirestoreSyncService = {
       try {
         const tokenOk = await ensureValidFirebaseAuthToken(
           fbUser,
-          Math.min(effectiveTimeoutMs, 4000)
+          Math.min(effectiveTimeoutMs, 6000)
         );
         if (!tokenOk || timedOut || activeInteractiveAuthAttemptId !== attemptId) {
           settleConnectingStateIfNeeded();
@@ -6948,7 +7159,8 @@ export const FirestoreSyncService = {
         }
         const ok = await ensureWorkspaceReady(fbUser, {
           readTimeoutMs: fastReadTimeoutMs,
-          maxRetries: 0
+          maxRetries: 1,
+          bypassPaused: true
         });
         if (!ok || !fbUser.email || timedOut || activeInteractiveAuthAttemptId !== attemptId) {
           settleConnectingStateIfNeeded();
@@ -6956,19 +7168,25 @@ export const FirestoreSyncService = {
         }
 
         const emailLower = fbUser.email.trim().toLowerCase();
-        const emailDigest = computeEmailAuthDigest(emailLower);
+        const preResolved = resolveGoogleUserRecord(StorageService.getUsers(), {
+          email: emailLower,
+          displayName: fbUser.displayName,
+          uid: fbUser.uid,
+          nowMs: Date.now()
+        });
 
-        // Chỉ tải accounts_* / tomb_* khi digest người dùng hoặc tombstone thực sự khác cục bộ
+        // Chỉ tải accounts_* / tomb_* khi digest người dùng hoặc tombstone thực sự khác cục bộ,
+        // và giới hạn thời gian chặt nếu máy đã có sẵn bản ghi tài khoản hợp lệ để không làm trễ bước khóa phiên 1 thiết bị!
         let wsManifest: WorkspaceManifestDoc | null =
           cachedWsManifest && Date.now() - cachedWsManifest.atMs < 10_000
             ? cachedWsManifest.data
             : null;
         if (!wsManifest) {
           try {
-            const wsSnap = await safeGetDoc(
+            const wsSnap = await safeGetDocFromServer(
               doc(db, 'workspaces', WORKSPACE_ID),
               `workspaces/${WORKSPACE_ID}`,
-              fastReadTimeoutMs,
+              Math.min(fastReadTimeoutMs, 4500),
               0
             );
             if (wsSnap.exists()) {
@@ -6976,10 +7194,10 @@ export const FirestoreSyncService = {
               cachedWsManifest = { data: wsManifest, atMs: Date.now() };
             }
           } catch {
-            // fallback using local users
+            // fallback using local users while still enforcing session lock below
           }
         }
-        if (wsManifest) {
+        if (wsManifest && !timedOut) {
           const loginFlags = computeLoginMetaPullFlags({
             remoteMetaDigest: wsManifest.metaDigest,
             accountChunkCount: wsManifest.accountChunkCount,
@@ -6989,22 +7207,30 @@ export const FirestoreSyncService = {
             isAdmin: isCloudAdmin(fbUser)
           });
           if (loginFlags.pullUsers || loginFlags.pullTombstones) {
-            await pullMetaFromCloud(wsManifest, fbUser, {
-              pullUsers: loginFlags.pullUsers,
-              pullWarehouses: false,
-              pullTombstones: loginFlags.pullTombstones,
-              pullOsd: false
-            });
+            const metaBudgetMs = preResolved.allowed ? 3000 : Math.min(fastReadTimeoutMs, 6500);
+            try {
+              await withAsyncTimeout(
+                pullMetaFromCloud(wsManifest, fbUser, {
+                  pullUsers: loginFlags.pullUsers,
+                  pullWarehouses: false,
+                  pullTombstones: loginFlags.pullTombstones,
+                  pullOsd: false
+                }),
+                metaBudgetMs,
+                'Tải danh sách tài khoản vượt thời gian chờ nhanh.'
+              );
+            } catch {
+              // Tiếp tục kiểm tra danh sách cục bộ & khóa phiên đơn thiết bị
+            }
           }
         }
         const localUsers = StorageService.getUsers();
 
-        if (timedOut) {
+        if (timedOut || activeInteractiveAuthAttemptId !== attemptId) {
           return { handled: false, success: false, message: '' };
         }
 
         const nowMs = Date.now();
-        const nowIso = new Date(nowMs).toISOString();
         const resolved = resolveGoogleUserRecord(localUsers, {
           email: emailLower,
           displayName: fbUser.displayName,
@@ -7031,118 +7257,134 @@ export const FirestoreSyncService = {
           this.markLocalMutation('meta', [matched.id], { users: true });
         }
 
-        const userKey = canonicalUserSessionKey(matched);
+        const userKey = resolveConsistentSessionKey({
+          user: matched,
+          email: emailLower,
+          firebaseEmail: fbUser.email
+        });
         const sessionDocId = makeSafeDocId('sess', userKey);
-        const sessPath = `workspaces/${WORKSPACE_ID}/sessions/${sessionDocId}`;
         const sessRef = doc(db, 'workspaces', WORKSPACE_ID, 'sessions', sessionDocId);
-        const sessSnap = await safeGetDoc(sessRef, sessPath, fastReadTimeoutMs, 0);
 
-        if (timedOut) {
+        if (timedOut || activeInteractiveAuthAttemptId !== attemptId) {
           return { handled: false, success: false, message: '' };
         }
 
-        let prevActive: ActiveUserSession | undefined;
-        let prevIssued = 0;
-        let prevRevoked = Number(matched.sessionRevokedAt) || 0;
+        const txResult = await withAsyncTimeout(
+          runTransaction(db, async (tx) => {
+            const sessSnap = await tx.get(sessRef);
+            const txNowMs = Date.now();
+            const txNowIso = new Date(txNowMs).toISOString();
 
-        if (sessSnap.exists()) {
-          const d = sessSnap.data();
-          prevIssued = Number(d.issuedAtMs) || 0;
-          prevRevoked = Math.max(prevRevoked, Number(d.revokedBeforeMs) || 0);
-          const existingToken = String(d.sessionToken || '');
-          const hasToken = Boolean(existingToken) && !revokedCloudSessionTokens.has(existingToken);
-          const isFresh = isSessionHeartbeatFresh(
-            nowMs,
-            Number(d.lastSeenAt) || Number(d.issuedAtMs) || 0,
-            ACTIVE_SESSION_TTL_MS
-          );
-          const isUnrevoked = prevRevoked === 0 || prevIssued > prevRevoked;
-          if (hasToken && isFresh && isUnrevoked) {
-            prevActive = {
-              userId: String(d.userId || matched.id),
-              username: String(d.username || matched.username),
+            let prevActive: ActiveUserSession | undefined;
+            let prevIssued = 0;
+            let prevRevoked = Number(matched.sessionRevokedAt) || 0;
+
+            if (sessSnap.exists()) {
+              const d = sessSnap.data();
+              prevIssued = Number(d.issuedAtMs) || 0;
+              prevRevoked = Math.max(prevRevoked, Number(d.revokedBeforeMs) || 0);
+              const existingToken = String(d.sessionToken || '');
+              const hasToken =
+                Boolean(existingToken) && !revokedCloudSessionTokens.has(existingToken);
+              const isFresh = isSessionHeartbeatFresh(
+                txNowMs,
+                Number(d.lastSeenAt) || Number(d.issuedAtMs) || 0,
+                ACTIVE_SESSION_TTL_MS
+              );
+              const isUnrevoked = prevRevoked === 0 || prevIssued > prevRevoked;
+              if (hasToken && isFresh && isUnrevoked) {
+                prevActive = {
+                  userId: String(d.userId || matched.id),
+                  username: String(d.username || matched.username),
+                  userKey,
+                  sessionToken: existingToken,
+                  issuedAtMs: prevIssued,
+                  deviceId: String(d.deviceId || ''),
+                  deviceLabel: String(d.deviceLabel || 'Thiết bị khác'),
+                  loginAt: String(d.loginAt || txNowIso),
+                  lastSeenAt: Number(d.lastSeenAt) || txNowMs
+                };
+              }
+            }
+
+            if (prevActive && !forceLogoutOtherDevice && prevActive.deviceId !== deviceId) {
+              return {
+                conflict: true as const,
+                activeSession: prevActive
+              };
+            }
+
+            if (prevActive?.sessionToken) {
+              rememberRevokedCloudToken(prevActive.sessionToken);
+            }
+
+            const monotonicIssued = Math.max(txNowMs, prevIssued + 2, prevRevoked + 2);
+            const newToken = `cloud.${monotonicIssued}.${Math.random().toString(36).slice(2, 12)}`;
+            const nextRevokedBefore = forceLogoutOtherDevice ? monotonicIssued - 1 : prevRevoked;
+
+            const newSession: ActiveUserSession = {
+              userId: matched.id,
+              username: matched.username,
               userKey,
-              sessionToken: existingToken,
-              issuedAtMs: prevIssued,
-              deviceId: String(d.deviceId || ''),
-              deviceLabel: String(d.deviceLabel || 'Thiết bị khác'),
-              loginAt: String(d.loginAt || nowIso),
-              lastSeenAt: Number(d.lastSeenAt) || nowMs
+              sessionToken: newToken,
+              issuedAtMs: monotonicIssued,
+              deviceId,
+              deviceLabel,
+              loginAt: txNowIso,
+              lastSeenAt: txNowMs
             };
-          }
-        }
 
-        if (prevActive && !forceLogoutOtherDevice && prevActive.deviceId !== deviceId) {
+            const sessionMutablePayload = {
+              userKey: cleanStr(userKey, 160, 'user'),
+              userId: cleanStr(matched.id, 160, 'user-0'),
+              username: cleanStr(matched.username, 160, 'user'),
+              sessionToken: newToken,
+              issuedAtMs: monotonicIssued,
+              deviceId: cleanStr(deviceId, 160, ''),
+              deviceLabel: cleanStr(deviceLabel, 200, 'Thiết bị Web'),
+              loginAt: txNowIso,
+              lastSeenAt: txNowMs,
+              revokedBeforeMs: cleanNum(nextRevokedBefore, 0),
+              forceLogoutDeviceLabel: forceLogoutOtherDevice ? cleanStr(deviceLabel, 200, '') : '',
+              forceLogoutAt: forceLogoutOtherDevice ? txNowIso : '',
+              updatedByUid: fbUser.uid,
+              updatedAt: serverTimestamp()
+            };
+
+            if (sessSnap.exists()) {
+              tx.update(sessRef, sessionMutablePayload);
+            } else {
+              tx.set(sessRef, {
+                workspaceId: WORKSPACE_ID,
+                sessionDocId,
+                ...sessionMutablePayload,
+                createdAt: serverTimestamp()
+              });
+            }
+
+            return {
+              conflict: false as const,
+              newSession,
+              prevActive,
+              nextRevokedBefore,
+              txNowIso
+            };
+          }),
+          fastReadTimeoutMs,
+          'Kết nối Cloud Firestore phản hồi quá chậm khi kiểm tra phiên thiết bị.'
+        );
+
+        if (txResult.conflict) {
           return {
             handled: true,
             success: false,
             conflict: true,
-            activeSession: prevActive,
-            message: `Tài khoản Google "${matched.username}" (${matched.email}) đang đăng nhập trên ${prevActive.deviceLabel || 'thiết bị khác'}. Không cho phép một tài khoản đăng nhập cùng lúc trên 2 thiết bị. Bạn có muốn đăng xuất thiết bị kia từ xa để đăng nhập tại đây không?`
+            activeSession: txResult.activeSession,
+            message: `Tài khoản Google "${matched.username}" (${matched.email || emailLower}) đang đăng nhập trên ${txResult.activeSession.deviceLabel || 'thiết bị khác'}. Không cho phép một tài khoản đăng nhập cùng lúc trên 2 thiết bị. Bạn có muốn đăng xuất thiết bị kia từ xa để đăng nhập tại đây không?`
           };
         }
 
-        if (timedOut) {
-          return { handled: false, success: false, message: '' };
-        }
-
-        if (prevActive?.sessionToken) {
-          rememberRevokedCloudToken(prevActive.sessionToken);
-        }
-
-        const monotonicIssued = Math.max(nowMs, prevIssued + 2, prevRevoked + 2);
-        const newToken = `cloud.${monotonicIssued}.${Math.random().toString(36).slice(2, 12)}`;
-        const nextRevokedBefore = forceLogoutOtherDevice ? monotonicIssued - 1 : prevRevoked;
-
-        const newSession: ActiveUserSession = {
-          userId: matched.id,
-          username: matched.username,
-          userKey,
-          sessionToken: newToken,
-          issuedAtMs: monotonicIssued,
-          deviceId,
-          deviceLabel,
-          loginAt: nowIso,
-          lastSeenAt: nowMs
-        };
-
-        const sessionMutablePayload = {
-          userKey: cleanStr(userKey, 160, 'user'),
-          userId: cleanStr(matched.id, 160, 'user-0'),
-          username: cleanStr(matched.username, 160, 'user'),
-          sessionToken: newToken,
-          issuedAtMs: monotonicIssued,
-          deviceId: cleanStr(deviceId, 160, ''),
-          deviceLabel: cleanStr(deviceLabel, 200, 'Thiết bị Web'),
-          loginAt: nowIso,
-          lastSeenAt: nowMs,
-          revokedBeforeMs: cleanNum(nextRevokedBefore, 0),
-          forceLogoutDeviceLabel: forceLogoutOtherDevice ? cleanStr(deviceLabel, 200, '') : '',
-          forceLogoutAt: forceLogoutOtherDevice ? nowIso : '',
-          updatedByUid: fbUser.uid,
-          updatedAt: serverTimestamp()
-        };
-
-        if (sessSnap.exists()) {
-          try {
-            await updateDoc(sessRef, sessionMutablePayload);
-          } catch {
-            await setDoc(sessRef, {
-              workspaceId: WORKSPACE_ID,
-              sessionDocId,
-              ...sessionMutablePayload,
-              createdAt: sessSnap.data()?.createdAt || serverTimestamp()
-            });
-          }
-        } else {
-          await setDoc(sessRef, {
-            workspaceId: WORKSPACE_ID,
-            sessionDocId,
-            ...sessionMutablePayload,
-            createdAt: serverTimestamp()
-          });
-          knownExistingPaths.add(sessRef.path);
-        }
+        knownExistingPaths.add(sessRef.path);
 
         if (timedOut || activeInteractiveAuthAttemptId !== attemptId) {
           settleConnectingStateIfNeeded();
@@ -7155,10 +7397,10 @@ export const FirestoreSyncService = {
             matched.id,
             {
               email: emailLower,
-              lastLogin: nowIso,
+              lastLogin: txResult.txNowIso,
               authUid: fbUser.uid,
               sessionRevokedAt: forceLogoutOtherDevice
-                ? Math.max(Number(matched.sessionRevokedAt) || 0, nextRevokedBefore)
+                ? Math.max(Number(matched.sessionRevokedAt) || 0, txResult.nextRevokedBefore)
                 : matched.sessionRevokedAt
             },
             {
@@ -7168,7 +7410,7 @@ export const FirestoreSyncService = {
           ) || {
             ...matched,
             email: emailLower,
-            lastLogin: nowIso,
+            lastLogin: txResult.txNowIso,
             authUid: fbUser.uid
           };
 
@@ -7184,12 +7426,15 @@ export const FirestoreSyncService = {
           handled: true,
           success: true,
           user: updatedFromStore,
-          session: newSession,
-          replacedSession: prevActive && prevActive.deviceId !== deviceId ? prevActive : undefined,
+          session: txResult.newSession,
+          replacedSession:
+            txResult.prevActive && txResult.prevActive.deviceId !== deviceId
+              ? txResult.prevActive
+              : undefined,
           message: `Đăng nhập thành công với ${emailLower}!`
         };
       } catch (err) {
-        console.warn('Cloud Google identity login deferred to server/local fallback:', err);
+        console.warn('Cloud Google identity login failed or timed out:', err);
         if (isQuotaExceededError(err)) {
           notifyFirestoreQuotaExceeded(300_000, err);
         } else {
@@ -7236,17 +7481,20 @@ export const FirestoreSyncService = {
     deviceLabel: string
   ): Promise<{ handled: boolean; success: boolean; message: string }> {
     try {
-      if (!fbUser || !fbUser.email || !fbUser.emailVerified) {
+      if (!fbUser || !fbUser.email || !fbUser.emailVerified || isFirestoreCircuitOpen()) {
         return { handled: false, success: false, message: '' };
+      }
+      if (cloudConnectionPaused && !isFirestoreQuotaExhausted()) {
+        unpauseForManualRetry();
       }
       const tokenOk = await ensureValidFirebaseAuthToken(fbUser);
       if (!tokenOk) return { handled: false, success: false, message: '' };
 
-      const ok = await ensureWorkspaceReady(fbUser);
+      const ok = await ensureWorkspaceReady(fbUser, { bypassPaused: true });
       if (!ok) return { handled: false, success: false, message: '' };
 
       const wsRef = doc(db, 'workspaces', WORKSPACE_ID);
-      const wsSnap = await safeGetDoc(wsRef, `workspaces/${WORKSPACE_ID}`);
+      const wsSnap = await safeGetDocFromServer(wsRef, `workspaces/${WORKSPACE_ID}`);
       if (wsSnap.exists()) {
         const wsManifest = wsSnap.data() as WorkspaceManifestDoc;
         cachedWsManifest = { data: wsManifest, atMs: Date.now() };
@@ -7285,47 +7533,65 @@ export const FirestoreSyncService = {
       }
 
       const matched = resolved.user;
-      const userKey = canonicalUserSessionKey(matched);
+      const userKey = resolveConsistentSessionKey({
+        user: matched,
+        email: fbUser.email,
+        firebaseEmail: fbUser.email
+      });
       const sessionDocId = makeSafeDocId('sess', userKey);
-      const sessPath = `workspaces/${WORKSPACE_ID}/sessions/${sessionDocId}`;
       const sessRef = doc(db, 'workspaces', WORKSPACE_ID, 'sessions', sessionDocId);
-      const prevSnap = await safeGetDoc(sessRef, sessPath);
-      const prev = prevSnap.exists() ? prevSnap.data() : null;
-      if (prev?.sessionToken) {
-        rememberRevokedCloudToken(String(prev.sessionToken));
-      }
-      const nowMs = Date.now();
-      const nowIso = new Date(nowMs).toISOString();
-      const revokeMark = Math.max(
-        nowMs,
-        Number(matched.sessionRevokedAt) || 0,
-        Number(prev?.issuedAtMs) || 0,
-        Number(prev?.revokedBeforeMs) || 0
+
+      const revokeMark = await withAsyncTimeout(
+        runTransaction(db, async (tx) => {
+          const prevSnap = await tx.get(sessRef);
+          const prev = prevSnap.exists() ? prevSnap.data() : null;
+          if (prev?.sessionToken) {
+            rememberRevokedCloudToken(String(prev.sessionToken));
+          }
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          const nextRevokeMark =
+            Math.max(
+              nowMs,
+              Number(matched.sessionRevokedAt) || 0,
+              Number(prev?.issuedAtMs) || 0,
+              Number(prev?.revokedBeforeMs) || 0
+            ) + 1;
+
+          const mutablePayload = {
+            userKey: cleanStr(userKey, 160, 'user'),
+            userId: cleanStr(matched.id, 160, 'user-0'),
+            username: cleanStr(matched.username, 160, 'user'),
+            sessionToken: '',
+            issuedAtMs: nextRevokeMark,
+            deviceId: '',
+            deviceLabel: '',
+            loginAt: '',
+            lastSeenAt: 0,
+            revokedBeforeMs: nextRevokeMark,
+            forceLogoutDeviceLabel: cleanStr(deviceLabel, 200, 'Thiết bị khác'),
+            forceLogoutAt: nowIso,
+            updatedByUid: fbUser.uid,
+            updatedAt: serverTimestamp()
+          };
+
+          if (prevSnap.exists()) {
+            tx.update(sessRef, mutablePayload);
+          } else {
+            tx.set(sessRef, {
+              workspaceId: WORKSPACE_ID,
+              sessionDocId,
+              ...mutablePayload,
+              createdAt: serverTimestamp()
+            });
+          }
+          return nextRevokeMark;
+        }),
+        getCloudFetchConfig().readTimeoutMs,
+        'Kết nối Cloud Firestore phản hồi quá chậm khi đăng xuất thiết bị kia.'
       );
 
-      await writeSingleProtectedDoc(
-        sessRef,
-        sessPath,
-        {
-          workspaceId: WORKSPACE_ID,
-          sessionDocId,
-          userKey: cleanStr(userKey, 160, 'user')
-        },
-        {
-          userId: cleanStr(matched.id, 160, 'user-0'),
-          username: cleanStr(matched.username, 160, 'user'),
-          sessionToken: '',
-          issuedAtMs: revokeMark,
-          deviceId: '',
-          deviceLabel: '',
-          loginAt: '',
-          lastSeenAt: 0,
-          revokedBeforeMs: revokeMark,
-          forceLogoutDeviceLabel: cleanStr(deviceLabel, 200, 'Thiết bị khác'),
-          forceLogoutAt: nowIso
-        }
-      );
-
+      knownExistingPaths.add(sessRef.path);
       if (!resolved.isNew) {
         StorageService.updateUser(matched.id, { sessionRevokedAt: revokeMark });
       }
@@ -7360,81 +7626,77 @@ export const FirestoreSyncService = {
 
       const users = StorageService.getUsers();
       const matched = users.find(
-        (u) => normUserKey(u.username) === normUserKey(mySession.userKey) || u.id === mySession.userId
+        (u) =>
+          u.id === mySession.userId ||
+          normUserKey(u.username) === normUserKey(mySession.username) ||
+          normUserKey(u.username) === normUserKey(mySession.userKey)
       );
       if (matched && !matched.isActive) {
         return { handled: true, valid: false, reason: 'disabled' };
       }
 
-      const userKey =
-        canonicalUserSessionKey({ username: mySession.username, email: matched?.email }) ||
-        canonicalUserSessionKey(mySession.userKey);
+      const userKey = resolveConsistentSessionKey({
+        user: matched,
+        fallbackKey: mySession.userKey || mySession.username,
+        firebaseEmail: fbUser.email
+      });
       const sessionDocId = makeSafeDocId('sess', userKey);
       const sessPath = `workspaces/${WORKSPACE_ID}/sessions/${sessionDocId}`;
       const sessRef = doc(db, 'workspaces', WORKSPACE_ID, 'sessions', sessionDocId);
-      const snap = await safeGetDoc(sessRef, sessPath);
+      const snap = await safeGetDocFromServer(sessRef, sessPath);
       if (!isSessionStillValidLocally(mySession.sessionToken)) {
         return { handled: false, valid: true };
       }
 
-      if (!snap.exists()) {
-        await this.syncActiveSessionToCloudIfConnected(mySession);
-        return { handled: true, valid: true };
-      }
+      const remoteData = snap.exists() ? snap.data() : null;
+      const evalRes = evaluateRemoteSessionState({
+        localSession: mySession,
+        localUser: matched,
+        remoteData,
+        revokedTokens: revokedCloudSessionTokens,
+        mode: 'verify'
+      });
 
-      const d = snap.data();
-      const remoteToken = String(d.sessionToken || '');
-      const remoteIssued = Number(d.issuedAtMs) || 0;
-      const revokedBefore = Number(d.revokedBeforeMs) || 0;
-      const myIssued = Number(mySession.issuedAtMs) || 0;
-
-      if (remoteToken === mySession.sessionToken) {
-        return { handled: true, valid: true };
-      }
-
-      if (!remoteToken) {
-        // Tài khoản không có thiết bị nào đang giữ phiên (thiết bị trước đã đăng xuất) -> bảo toàn phiên hiện tại và ghi nhận lên đám mây
-        await this.syncActiveSessionToCloudIfConnected(mySession);
-        return { handled: true, valid: true };
-      }
-
-      if (
-        remoteToken &&
-        remoteToken !== mySession.sessionToken &&
-        d.deviceId &&
-        d.deviceId !== mySession.deviceId
-      ) {
-        // CHỈ ngắt phiên nếu thiết bị khác phát hành phiên MỚI HƠN phiên này!
-        if (remoteIssued > myIssued) {
+      if (evalRes.action === 'kick') {
+        if (evalRes.reason === 'disabled') {
+          return { handled: true, valid: false, reason: 'disabled' };
+        }
+        if (evalRes.reason === 'force_logout') {
           return {
             handled: true,
             valid: false,
-            reason: 'replaced',
-            replacedBy: {
-              userId: String(d.userId || mySession.userId),
-              username: String(d.username || mySession.username),
-              userKey,
-              sessionToken: remoteToken,
-              issuedAtMs: remoteIssued,
-              deviceId: String(d.deviceId || ''),
-              deviceLabel: String(d.deviceLabel || 'Thiết bị khác'),
-              loginAt: String(d.loginAt || ''),
-              lastSeenAt: Number(d.lastSeenAt) || Date.now()
+            reason: 'force_logout',
+            forceLogoutBy: {
+              deviceLabel: evalRes.deviceLabel,
+              at: evalRes.loginAt
             }
           };
         }
+        return {
+          handled: true,
+          valid: false,
+          reason: 'replaced',
+          replacedBy: evalRes.replacedBy
+        };
+      }
 
-        // Nếu phiên của thiết bị này MỚI HƠN hoặc BẰNG phiên trên Cloud (vd thiết bị cũ chưa kịp dọn hoặc độ trễ mạng):
-        // Phiên mới của thiết bị này là hợp lệ! Ghi nhận phiên mới lên Cloud và bảo toàn phiên!
-        await this.syncActiveSessionToCloudIfConnected(mySession);
+      if (evalRes.action === 'valid') {
+        this.watchActiveSession(userKey);
+        const nowMs = Date.now();
+        if (
+          snap.exists() &&
+          !isSessionHeartbeatFresh(nowMs, Number(remoteData?.lastSeenAt) || 0, 60 * 60 * 1000)
+        ) {
+          void updateDoc(sessRef, {
+            lastSeenAt: nowMs,
+            updatedByUid: fbUser.uid,
+            updatedAt: serverTimestamp()
+          }).catch(() => {});
+        }
         return { handled: true, valid: true };
       }
 
-      if (d.deviceId && d.deviceId !== mySession.deviceId && remoteIssued > myIssued) {
-        return { handled: true, valid: false, reason: 'replaced' };
-      }
-
-      // Chỉ cập nhật đám mây nếu đúng là phiên của cùng thiết bị này hoặc đám mây chưa có thiết bị nào
+      // evalRes.action === 'claim'
       await this.syncActiveSessionToCloudIfConnected(mySession);
       return { handled: true, valid: true };
     } catch {
@@ -7449,18 +7711,21 @@ export const FirestoreSyncService = {
   ): Promise<{ handled: boolean; success: boolean; message: string }> {
     try {
       const fbUser = auth.currentUser;
-      if (!fbUser || !fbUser.emailVerified) {
+      if (!fbUser || !fbUser.emailVerified || isFirestoreCircuitOpen()) {
         return { handled: false, success: false, message: '' };
+      }
+      if (cloudConnectionPaused && !isFirestoreQuotaExhausted()) {
+        unpauseForManualRetry();
       }
 
       const tokenOk = await ensureValidFirebaseAuthToken(fbUser);
       if (!tokenOk) return { handled: false, success: false, message: '' };
 
-      const ok = await ensureWorkspaceReady(fbUser);
+      const ok = await ensureWorkspaceReady(fbUser, { bypassPaused: true });
       if (!ok) return { handled: false, success: false, message: '' };
 
       const wsRef = doc(db, 'workspaces', WORKSPACE_ID);
-      const wsSnap = await safeGetDoc(wsRef, `workspaces/${WORKSPACE_ID}`);
+      const wsSnap = await safeGetDocFromServer(wsRef, `workspaces/${WORKSPACE_ID}`);
       if (wsSnap.exists()) {
         const wsManifest = wsSnap.data() as WorkspaceManifestDoc;
         cachedWsManifest = { data: wsManifest, atMs: Date.now() };
@@ -7498,47 +7763,64 @@ export const FirestoreSyncService = {
         };
       }
 
-      const userKey = canonicalUserSessionKey(matched);
+      const userKey = resolveConsistentSessionKey({
+        user: matched,
+        firebaseEmail: fbUser.email
+      });
       const sessionDocId = makeSafeDocId('sess', userKey);
-      const sessPath = `workspaces/${WORKSPACE_ID}/sessions/${sessionDocId}`;
       const sessRef = doc(db, 'workspaces', WORKSPACE_ID, 'sessions', sessionDocId);
-      const prevSnap = await safeGetDoc(sessRef, sessPath);
-      const prev = prevSnap.exists() ? prevSnap.data() : null;
-      if (prev?.sessionToken) {
-        rememberRevokedCloudToken(String(prev.sessionToken));
-      }
-      const nowMs = Date.now();
-      const nowIso = new Date(nowMs).toISOString();
-      const revokeMark = Math.max(
-        nowMs,
-        Number(matched.sessionRevokedAt) || 0,
-        Number(prev?.issuedAtMs) || 0,
-        Number(prev?.revokedBeforeMs) || 0
+
+      const revokeMark = await withAsyncTimeout(
+        runTransaction(db, async (tx) => {
+          const prevSnap = await tx.get(sessRef);
+          const prev = prevSnap.exists() ? prevSnap.data() : null;
+          if (prev?.sessionToken) {
+            rememberRevokedCloudToken(String(prev.sessionToken));
+          }
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          const nextRevokeMark =
+            Math.max(
+              nowMs,
+              Number(matched.sessionRevokedAt) || 0,
+              Number(prev?.issuedAtMs) || 0,
+              Number(prev?.revokedBeforeMs) || 0
+            ) + 1;
+
+          const mutablePayload = {
+            userKey: cleanStr(userKey, 160, 'user'),
+            userId: cleanStr(matched.id, 160, 'user-0'),
+            username: cleanStr(matched.username, 160, 'user'),
+            sessionToken: '',
+            issuedAtMs: nextRevokeMark,
+            deviceId: '',
+            deviceLabel: '',
+            loginAt: '',
+            lastSeenAt: 0,
+            revokedBeforeMs: nextRevokeMark,
+            forceLogoutDeviceLabel: cleanStr(deviceLabel, 200, 'Thiết bị khác'),
+            forceLogoutAt: nowIso,
+            updatedByUid: fbUser.uid,
+            updatedAt: serverTimestamp()
+          };
+
+          if (prevSnap.exists()) {
+            tx.update(sessRef, mutablePayload);
+          } else {
+            tx.set(sessRef, {
+              workspaceId: WORKSPACE_ID,
+              sessionDocId,
+              ...mutablePayload,
+              createdAt: serverTimestamp()
+            });
+          }
+          return nextRevokeMark;
+        }),
+        getCloudFetchConfig().readTimeoutMs,
+        'Kết nối Cloud Firestore phản hồi quá chậm.'
       );
 
-      await writeSingleProtectedDoc(
-        sessRef,
-        sessPath,
-        {
-          workspaceId: WORKSPACE_ID,
-          sessionDocId,
-          userKey: cleanStr(userKey, 160, 'user')
-        },
-        {
-          userId: cleanStr(matched.id, 160, 'user-0'),
-          username: cleanStr(matched.username, 160, 'user'),
-          sessionToken: '',
-          issuedAtMs: revokeMark,
-          deviceId: '',
-          deviceLabel: '',
-          loginAt: '',
-          lastSeenAt: 0,
-          revokedBeforeMs: revokeMark,
-          forceLogoutDeviceLabel: cleanStr(deviceLabel, 200, 'Thiết bị khác'),
-          forceLogoutAt: nowIso
-        }
-      );
-
+      knownExistingPaths.add(sessRef.path);
       StorageService.updateUser(matched.id, { sessionRevokedAt: revokeMark });
       void this.reconcileWithCloud();
 
@@ -7558,73 +7840,91 @@ export const FirestoreSyncService = {
   ): Promise<{ handled: boolean; success: boolean; session?: ActiveUserSession; message: string }> {
     try {
       const fbUser = auth.currentUser;
-      if (!fbUser || !fbUser.emailVerified) {
+      if (!fbUser || !fbUser.emailVerified || isFirestoreCircuitOpen()) {
         return { handled: false, success: false, message: '' };
       }
 
       const tokenOk = await ensureValidFirebaseAuthToken(fbUser);
       if (!tokenOk) return { handled: false, success: false, message: '' };
 
-      const ok = await ensureWorkspaceReady(fbUser);
+      const ok = await ensureWorkspaceReady(fbUser, { bypassPaused: true });
       if (!ok) return { handled: false, success: false, message: '' };
 
-      const userKey =
-        canonicalUserSessionKey(current.user) || canonicalUserSessionKey(current.session.userKey);
+      const userKey = resolveConsistentSessionKey({
+        user: current.user,
+        fallbackKey: current.session.userKey,
+        firebaseEmail: fbUser.email
+      });
       const sessionDocId = makeSafeDocId('sess', userKey);
-      const sessPath = `workspaces/${WORKSPACE_ID}/sessions/${sessionDocId}`;
       const sessRef = doc(db, 'workspaces', WORKSPACE_ID, 'sessions', sessionDocId);
-      const prevSnap = await safeGetDoc(sessRef, sessPath);
-      const prev = prevSnap.exists() ? prevSnap.data() : null;
-      const nowMs = Date.now();
-      const nowIso = new Date(nowMs).toISOString();
 
-      const revokeMark = Math.max(
-        nowMs,
-        Number(current.session.issuedAtMs) || 0,
-        Number(prev?.issuedAtMs) || 0,
-        Number(prev?.revokedBeforeMs) || 0
+      const txRes = await withAsyncTimeout(
+        runTransaction(db, async (tx) => {
+          const prevSnap = await tx.get(sessRef);
+          const prev = prevSnap.exists() ? prevSnap.data() : null;
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+
+          const revokeMark = Math.max(
+            nowMs,
+            getClientSessionIssuedAtMs(current.session),
+            Number(prev?.issuedAtMs) || 0,
+            Number(prev?.revokedBeforeMs) || 0
+          );
+          const nextIssued = revokeMark + 1;
+          const nextToken = `cloud.${nextIssued}.${Math.random().toString(36).slice(2, 12)}`;
+          rememberRevokedCloudToken(current.session.sessionToken);
+
+          const refreshedSession: ActiveUserSession = {
+            ...current.session,
+            userKey,
+            sessionToken: nextToken,
+            issuedAtMs: nextIssued,
+            lastSeenAt: nowMs
+          };
+
+          const mutablePayload = {
+            userKey: cleanStr(userKey, 160, 'user'),
+            userId: cleanStr(current.user.id, 160, 'user-0'),
+            username: cleanStr(current.user.username, 160, 'user'),
+            sessionToken: nextToken,
+            issuedAtMs: nextIssued,
+            deviceId: cleanStr(current.session.deviceId, 160, ''),
+            deviceLabel: cleanStr(current.session.deviceLabel, 200, 'Thiết bị Web'),
+            loginAt: cleanStr(current.session.loginAt, 64, nowIso),
+            lastSeenAt: nowMs,
+            revokedBeforeMs: revokeMark,
+            forceLogoutDeviceLabel: cleanStr(current.session.deviceLabel, 200, 'Thiết bị hiện tại'),
+            forceLogoutAt: nowIso,
+            updatedByUid: fbUser.uid,
+            updatedAt: serverTimestamp()
+          };
+
+          if (prevSnap.exists()) {
+            tx.update(sessRef, mutablePayload);
+          } else {
+            tx.set(sessRef, {
+              workspaceId: WORKSPACE_ID,
+              sessionDocId,
+              ...mutablePayload,
+              createdAt: serverTimestamp()
+            });
+          }
+
+          return { refreshedSession, revokeMark };
+        }),
+        getCloudFetchConfig().readTimeoutMs,
+        'Kết nối Cloud Firestore phản hồi quá chậm.'
       );
-      const nextIssued = revokeMark + 1;
-      const nextToken = `cloud.${nextIssued}.${Math.random().toString(36).slice(2, 12)}`;
-      rememberRevokedCloudToken(current.session.sessionToken);
 
-      const refreshedSession: ActiveUserSession = {
-        ...current.session,
-        sessionToken: nextToken,
-        issuedAtMs: nextIssued,
-        lastSeenAt: nowMs
-      };
-
-      await writeSingleProtectedDoc(
-        sessRef,
-        sessPath,
-        {
-          workspaceId: WORKSPACE_ID,
-          sessionDocId,
-          userKey: cleanStr(userKey, 160, 'user')
-        },
-        {
-          userId: cleanStr(current.user.id, 160, 'user-0'),
-          username: cleanStr(current.user.username, 160, 'user'),
-          sessionToken: nextToken,
-          issuedAtMs: nextIssued,
-          deviceId: cleanStr(current.session.deviceId, 160, ''),
-          deviceLabel: cleanStr(current.session.deviceLabel, 200, 'Thiết bị Web'),
-          loginAt: cleanStr(current.session.loginAt, 64, nowIso),
-          lastSeenAt: nowMs,
-          revokedBeforeMs: revokeMark,
-          forceLogoutDeviceLabel: cleanStr(current.session.deviceLabel, 200, 'Thiết bị hiện tại'),
-          forceLogoutAt: nowIso
-        }
-      );
-
-      StorageService.updateUser(current.user.id, { sessionRevokedAt: revokeMark });
+      knownExistingPaths.add(sessRef.path);
+      StorageService.updateUser(current.user.id, { sessionRevokedAt: txRes.revokeMark });
       void this.reconcileWithCloud();
 
       return {
         handled: true,
         success: true,
-        session: refreshedSession,
+        session: txRes.refreshedSession,
         message: 'Đã đăng xuất mọi phiên trên thiết bị khác qua Đám mây thành công!'
       };
     } catch (err) {
@@ -7637,28 +7937,23 @@ export const FirestoreSyncService = {
     rememberRevokedCloudToken(mySession.sessionToken);
     this.watchActiveSession(null);
     const fbUser = auth.currentUser;
-    if (!fbUser || !fbUser.emailVerified) return;
+    if (!fbUser || !fbUser.emailVerified || isFirestoreCircuitOpen()) return;
 
     try {
-      const userKey = canonicalUserSessionKey(mySession.userKey || mySession.username);
+      const userKey = resolveConsistentSessionKey({
+        fallbackKey: mySession.userKey || mySession.username,
+        firebaseEmail: fbUser.email
+      });
       const sessionDocId = makeSafeDocId('sess', userKey);
-      const sessPath = `workspaces/${WORKSPACE_ID}/sessions/${sessionDocId}`;
       const sessRef = doc(db, 'workspaces', WORKSPACE_ID, 'sessions', sessionDocId);
-      const snap = await safeGetDoc(sessRef, sessPath);
-      if (!snap.exists()) return;
-      const d = snap.data();
-      // Chỉ giải phóng khóa nếu đúng mã phiên của thiết bị này đang giữ khóa (không bao giờ xóa nhầm phiên mới vừa đăng nhập lại)
-      if (String(d.sessionToken || '') !== mySession.sessionToken) return;
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(sessRef);
+        if (!snap.exists()) return;
+        const d = snap.data();
+        // Chỉ giải phóng khóa nếu đúng mã phiên của thiết bị này đang giữ khóa (không bao giờ xóa nhầm phiên mới vừa đăng nhập lại)
+        if (String(d.sessionToken || '') !== mySession.sessionToken) return;
 
-      await writeSingleProtectedDoc(
-        sessRef,
-        sessPath,
-        {
-          workspaceId: WORKSPACE_ID,
-          sessionDocId,
-          userKey: cleanStr(userKey, 160, 'user')
-        },
-        {
+        tx.update(sessRef, {
           userId: cleanStr(d.userId || mySession.userId, 160, 'user-0'),
           username: cleanStr(d.username || mySession.username, 160, 'user'),
           sessionToken: '',
@@ -7669,9 +7964,11 @@ export const FirestoreSyncService = {
           lastSeenAt: 0,
           revokedBeforeMs: cleanNum(d.revokedBeforeMs, 0),
           forceLogoutDeviceLabel: cleanStr(d.forceLogoutDeviceLabel, 200, ''),
-          forceLogoutAt: cleanStr(d.forceLogoutAt, 64, '')
-        }
-      );
+          forceLogoutAt: cleanStr(d.forceLogoutAt, 64, ''),
+          updatedByUid: fbUser.uid,
+          updatedAt: serverTimestamp()
+        });
+      });
     } catch {
       // ignore network error during logout
     }

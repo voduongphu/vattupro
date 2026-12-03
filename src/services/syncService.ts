@@ -63,6 +63,12 @@ import {
   resolveDashboardPrefKey,
   setActiveDashboardPrefKey
 } from '../utils/dashboardLayout';
+import {
+  evaluateRemoteSessionState,
+  getClientSessionIssuedAtMs,
+  isSameSessionAccount,
+  resolveConsistentSessionKey
+} from '../utils/sessionLockHelpers';
 
 export {
   compareVersionVectors,
@@ -305,29 +311,6 @@ function updateNetworkStatus(online: boolean): void {
   }
 }
 
-function getClientSessionIssuedAtMs(sess?: ActiveUserSession | null): number {
-  if (!sess) return 0;
-  if (Number(sess.issuedAtMs) > 0) return Number(sess.issuedAtMs);
-  const token = String(sess.sessionToken || '');
-  if (token.startsWith('static-')) {
-    const parts = token.split('-');
-    const ts = Number(parts[1]);
-    if (Number.isFinite(ts) && ts > 0) return ts;
-  } else if (token.startsWith('cloud.')) {
-    const parts = token.split('.');
-    const ts = Number(parts[1]);
-    if (Number.isFinite(ts) && ts > 0) return ts;
-  } else {
-    const parts = token.split('.');
-    if (parts.length >= 3) {
-      const ts = Number(parts[1]);
-      if (Number.isFinite(ts) && ts > 0) return ts;
-    }
-  }
-  const parsedLogin = sess.loginAt ? Date.parse(sess.loginAt) : 0;
-  return Number.isFinite(parsedLogin) && parsedLogin > 0 ? parsedLogin : 0;
-}
-
 function purgeLegacySessionKeys(): void {
   if (typeof window === 'undefined') return;
   for (const key of LEGACY_SESSION_KEYS) {
@@ -379,6 +362,8 @@ let memoryStaticSessions: Record<string, ActiveUserSession> = {};
 const revokedLocalTokens = new Set<string>();
 let inFlightLogoutPromise: Promise<void> | null = null;
 let authAttemptEpoch = 0;
+let lastCloudServerVerifyAtMs = 0;
+const CLOUD_WAKE_VERIFY_MIN_INTERVAL_MS = 12_000;
 
 function rememberRevokedLocalToken(token?: string | null): void {
   const clean = String(token || '').trim();
@@ -855,29 +840,42 @@ function sendWsAuthCheck(): void {
   }
 }
 
-async function verifySessionHeartbeat(forceImmediate = false): Promise<void> {
+async function verifySessionHeartbeat(
+  forceImmediate = false,
+  bypassCloudThrottle = false
+): Promise<void> {
   if (isVerifyingSession || authTransitionCount > 0) return;
   const current = getStoredUnifiedSession();
   if (!current) return;
 
-  const watchKey = canonicalUserSessionKey(current.user) || current.session.userKey;
+  const fbUser = FirestoreSyncService.getCurrentFirebaseUser();
+  const watchKey = resolveConsistentSessionKey({
+    user: current.user,
+    fallbackKey: current.session.userKey,
+    firebaseEmail: fbUser?.email
+  });
   const isCloudSession =
-    FirestoreSyncService.isCloudConnected() || current.session.sessionToken.startsWith('cloud.');
+    FirestoreSyncService.isCloudConnected() ||
+    FirestoreSyncService.hasAuthenticatedCloudUser() ||
+    current.session.sessionToken.startsWith('cloud.');
 
-  // Khi dùng Cloud Firestore: lắng nghe thay đổi phiên tức thì qua onSnapshot, không chạy kiểm tra định kỳ theo thời gian
+  // Khi dùng Cloud Firestore: lắng nghe tức thì qua onSnapshot và kiểm tra máy chủ khi khởi tạo/quay lại ứng dụng (có giãn cách tối thiểu 12 giây)
   if (isCloudSession) {
     if (FirestoreSyncService.hasAuthenticatedCloudUser()) {
       FirestoreSyncService.watchActiveSession(watchKey);
     }
-    // Chỉ kiểm tra trực tiếp một lần khi ép buộc (lúc khởi tạo/kết nối lại) và onSnapshot phiên chưa được gắn
-    if (
-      !forceImmediate ||
-      !FirestoreSyncService.hasAuthenticatedCloudUser() ||
-      (FirestoreSyncService.isCloudConnected() && FirestoreSyncService.isWatchingSession(watchKey))
-    ) {
+    const nowMs = Date.now();
+    const shouldCheckServerNow =
+      forceImmediate &&
+      FirestoreSyncService.hasAuthenticatedCloudUser() &&
+      (bypassCloudThrottle ||
+        !FirestoreSyncService.isWatchingSession(watchKey) ||
+        nowMs - lastCloudServerVerifyAtMs >= CLOUD_WAKE_VERIFY_MIN_INTERVAL_MS);
+    if (!shouldCheckServerNow) {
       return;
     }
 
+    lastCloudServerVerifyAtMs = nowMs;
     isVerifyingSession = true;
     try {
       const cloudRes = await FirestoreSyncService.verifySessionWithCloud(current.session);
@@ -920,9 +918,14 @@ async function verifySessionHeartbeat(forceImmediate = false): Promise<void> {
 
     if (mySession.sessionToken.startsWith('static-')) {
       const staticMap = getStaticSessionsMap();
-      const activeStatic = staticMap[mySession.userKey];
+      const canonicalStaticKey = resolveConsistentSessionKey({
+        user: current.user,
+        fallbackKey: mySession.userKey,
+        firebaseEmail: fbUser?.email
+      });
+      const activeStatic = staticMap[mySession.userKey] || staticMap[canonicalStaticKey];
       if (!activeStatic) {
-        saveStaticSessionEntry(mySession.userKey, mySession);
+        saveStaticSessionEntry(canonicalStaticKey, { ...mySession, userKey: canonicalStaticKey });
         return;
       }
       if (activeStatic.sessionToken !== mySession.sessionToken) {
@@ -933,12 +936,13 @@ async function verifySessionHeartbeat(forceImmediate = false): Promise<void> {
             loginAt: activeStatic.loginAt
           });
         } else {
-          saveStaticSessionEntry(mySession.userKey, mySession);
+          saveStaticSessionEntry(canonicalStaticKey, { ...mySession, userKey: canonicalStaticKey });
         }
         return;
       }
-      saveStaticSessionEntry(mySession.userKey, {
+      saveStaticSessionEntry(canonicalStaticKey, {
         ...activeStatic,
+        userKey: canonicalStaticKey,
         lastSeenAt: Date.now()
       });
       return;
@@ -2034,7 +2038,7 @@ function setupBroadcastChannel(): void {
         const current = getStoredUnifiedSession();
         if (
           current &&
-          normUserKey(current.session.userKey) === normUserKey(data.userKey) &&
+          isSameSessionAccount(current, data) &&
           (!data.exceptSessionToken || current.session.sessionToken !== data.exceptSessionToken)
         ) {
           const myIssued = getClientSessionIssuedAtMs(current.session);
@@ -2104,15 +2108,7 @@ function connectWebSocket(force = false): void {
             !revokedLocalTokens.has(String(msg.activeSessionToken)) &&
             current.session.sessionToken !== msg.activeSessionToken
           ) {
-            const myCanonical =
-              canonicalUserSessionKey(current.user) || canonicalUserSessionKey(current.session.userKey);
-            const msgCanonical = canonicalUserSessionKey(msg.userKey);
-            const isUserMatch =
-              myCanonical === msgCanonical ||
-              (current.session.userId && msg.userId && current.session.userId === msg.userId) ||
-              normUserKey(current.session.userKey) === normUserKey(msg.userKey);
-
-            if (isUserMatch) {
+            if (isSameSessionAccount(current, msg)) {
               const myIssued = getClientSessionIssuedAtMs(current.session);
               const remoteIssued = Number(msg.issuedAtMs) || 0;
               // Chỉ ngắt phiên nếu thiết bị khác phát hành phiên MỚI HƠN phiên này!
@@ -2144,7 +2140,7 @@ function connectWebSocket(force = false): void {
 
         if (msg.type === 'auth:user_disabled') {
           const current = getStoredUnifiedSession();
-          if (current && normUserKey(current.session.userKey) === normUserKey(msg.userKey)) {
+          if (current && isSameSessionAccount(current, msg)) {
             triggerLocalKickOut({ reason: 'disabled' });
           }
           return;
@@ -2152,7 +2148,7 @@ function connectWebSocket(force = false): void {
 
         if (msg.type === 'auth:session_force_logout') {
           const current = getStoredUnifiedSession();
-          if (!current || normUserKey(current.session.userKey) !== normUserKey(msg.userKey)) {
+          if (!current || !isSameSessionAccount(current, msg)) {
             return;
           }
           if (msg.exceptSessionToken && current.session.sessionToken === msg.exceptSessionToken) {
@@ -2177,7 +2173,7 @@ function connectWebSocket(force = false): void {
 
         if (msg.type === 'auth:session_expired') {
           const current = getStoredUnifiedSession();
-          if (!current || normUserKey(current.session.userKey) !== normUserKey(msg.userKey)) {
+          if (!current || !isSameSessionAccount(current, msg)) {
             return;
           }
           // Chỉ thoát nếu đúng mã phiên bị hết hạn, tuyệt đối không đá nhầm phiên mới!
@@ -2289,63 +2285,32 @@ export const SyncService = {
         const currentList = StorageService.getOsdReceipts();
         notifyOsdListeners(currentList);
       },
+      onCloudSessionReady: () => {
+        void verifySessionHeartbeat(true, true);
+      },
+      onForceKickSession: (kick) => {
+        if (authTransitionCount > 0) return;
+        triggerLocalKickOut(kick);
+      },
       onRemoteSessionSnapshot: (remoteData) => {
         if (authTransitionCount > 0) return;
         const current = getStoredUnifiedSession();
         if (!current) return;
-        const myCanonical = canonicalUserSessionKey(current.user) || normUserKey(current.session.userKey);
-        const remoteUserKey = String(remoteData.userKey || (remoteData as any).username || '');
-        const remoteCanonical =
-          canonicalUserSessionKey({ email: (remoteData as any).email, username: (remoteData as any).username }) ||
-          normUserKey(remoteUserKey);
-        const isMatch =
-          !remoteUserKey ||
-          myCanonical === remoteCanonical ||
-          (current.session.userId && remoteData.userId && current.session.userId === remoteData.userId) ||
-          normUserKey(current.session.userKey) === normUserKey(remoteUserKey) ||
-          normUserKey(current.session.username) === normUserKey(remoteData.username);
-        if (!isMatch) return;
+        if (!isSameSessionAccount(current, remoteData)) return;
 
-        const remoteToken = String(remoteData.sessionToken || '');
-        const remoteIssued = Number(remoteData.issuedAtMs) || 0;
-        const revokedBefore = Number(remoteData.revokedBeforeMs) || 0;
-        const myIssued = getClientSessionIssuedAtMs(current.session);
+        const evalRes = evaluateRemoteSessionState({
+          localSession: current.session,
+          localUser: current.user,
+          remoteData,
+          revokedTokens: revokedLocalTokens,
+          mode: 'snapshot'
+        });
 
-        // Nếu remoteToken rỗng (do thiết bị trước đã đăng xuất) hoặc đúng mã phiên này hoặc cùng thiết bị -> bỏ qua
-        if (!remoteToken || remoteToken === current.session.sessionToken) return;
-        if (remoteData.deviceId && remoteData.deviceId === current.session.deviceId) return;
-        if (remoteToken && revokedLocalTokens.has(remoteToken)) return;
-
-        // CHỈ ngắt phiên nếu thiết bị khác phát hành phiên MỚI HƠN phiên này!
-        // Nếu phiên của máy tính cũ hơn phiên hiện tại của điện thoại (remoteIssued <= myIssued) -> TUYỆT ĐỐI KHÔNG ĐÁ!
-        if (remoteIssued <= myIssued && (revokedBefore === 0 || myIssued > revokedBefore)) {
-          return;
-        }
-
-        // Nếu phiên này được cấp TRƯỚC thời điểm revokedBefore -> bị đăng xuất từ xa
-        if (revokedBefore > 0 && myIssued > 0 && myIssued <= revokedBefore) {
+        if (evalRes.action === 'kick') {
           triggerLocalKickOut({
-            reason: 'force_logout',
-            deviceLabel: remoteData.forceLogoutDeviceLabel || remoteData.deviceLabel
-              ? String(remoteData.forceLogoutDeviceLabel || remoteData.deviceLabel)
-              : 'Thiết bị khác',
-            loginAt: remoteData.forceLogoutAt || remoteData.loginAt
-              ? String(remoteData.forceLogoutAt || remoteData.loginAt)
-              : undefined
-          });
-          return;
-        }
-
-        // Chỉ khi remoteIssued > myIssued mới là phiên bị thay thế bởi thiết bị mới hơn
-        if (remoteIssued > myIssued) {
-          triggerLocalKickOut({
-            reason: 'replaced',
-            deviceLabel: remoteData.forceLogoutDeviceLabel || remoteData.deviceLabel
-              ? String(remoteData.forceLogoutDeviceLabel || remoteData.deviceLabel)
-              : 'Thiết bị khác',
-            loginAt: remoteData.forceLogoutAt || remoteData.loginAt
-              ? String(remoteData.forceLogoutAt || remoteData.loginAt)
-              : undefined
+            reason: evalRes.reason || 'replaced',
+            deviceLabel: evalRes.deviceLabel,
+            loginAt: evalRes.loginAt
           });
         }
       }
@@ -2406,14 +2371,17 @@ export const SyncService = {
         const current = getStoredUnifiedSession();
         const isCloudMode =
           FirestoreSyncService.isCloudConnected() ||
+          FirestoreSyncService.hasAuthenticatedCloudUser() ||
           Boolean(current?.session.sessionToken.startsWith('cloud.'));
         if (isCloudMode) {
           if (current && FirestoreSyncService.hasAuthenticatedCloudUser()) {
-            const watchKey = canonicalUserSessionKey(current.user) || current.session.userKey;
-            if (!FirestoreSyncService.isWatchingSession(watchKey)) {
-              FirestoreSyncService.watchActiveSession(watchKey);
-              void verifySessionHeartbeat(true);
-            }
+            const watchKey = resolveConsistentSessionKey({
+              user: current.user,
+              fallbackKey: current.session.userKey,
+              firebaseEmail: FirestoreSyncService.getCurrentFirebaseUser()?.email
+            });
+            FirestoreSyncService.watchActiveSession(watchKey);
+            void verifySessionHeartbeat(true);
           }
           if (
             FirestoreSyncService.hasAuthenticatedCloudUser() &&
@@ -2643,6 +2611,8 @@ export const SyncService = {
           })()
         );
         syncTasks.push(verifySessionHeartbeat(true).catch(() => {}));
+      } else {
+        syncTasks.push(verifySessionHeartbeat(true, true).catch(() => {}));
       }
 
       await Promise.all(syncTasks);
@@ -2780,6 +2750,7 @@ export const SyncService = {
 
     // Cho phép thử kết nối lại ngay khi người dùng bấm nút Đồng Bộ Cloud thủ công
     FirestoreSyncService.resetCircuitForManualRetry();
+    void verifySessionHeartbeat(true, true);
 
     if (!FirestoreSyncService.isCloudConnected() && !FirestoreSyncService.hasAuthenticatedCloudUser()) {
       const connRes = await this.connectCloudSync({
@@ -3233,8 +3204,8 @@ export const SyncService = {
       const deviceId = getDeviceId();
       const deviceLabel = getDeviceLabel();
 
-      // 1. Ưu tiên cấp phiên tốc độ cao trên Cloud Firestore (điện thoại 12s, máy tính 6s để không treo nếu gói Spark hạn chế)
-      const cloudAuthTimeoutMs = isLikelyMobileDevice() ? 12000 : 6000;
+      // 1. Ưu tiên cấp phiên tốc độ cao & khóa 1 thiết bị nguyên tử trên Cloud Firestore
+      const cloudAuthTimeoutMs = isLikelyMobileDevice() ? 18000 : 12000;
       if (authRes.cloudReady && authRes.fbUser && !FirestoreSyncService.isQuotaExhausted()) {
         let cloudRes = await FirestoreSyncService.loginWithGoogleIdentityOnCloud(
           authRes.fbUser,
@@ -3243,6 +3214,20 @@ export const SyncService = {
           forceFlag,
           cloudAuthTimeoutMs
         );
+
+        if (
+          !cloudRes.handled &&
+          !FirestoreSyncService.isQuotaExhausted() &&
+          (typeof navigator === 'undefined' || navigator.onLine)
+        ) {
+          cloudRes = await FirestoreSyncService.loginWithGoogleIdentityOnCloud(
+            authRes.fbUser,
+            deviceId,
+            deviceLabel,
+            forceFlag,
+            cloudAuthTimeoutMs
+          );
+        }
 
         if (
           cloudRes.handled &&
@@ -3323,7 +3308,9 @@ export const SyncService = {
           try {
             authChannel?.postMessage({
               type: 'auth:session_replaced',
+              userId: cloudRes.user.id,
               userKey: cloudRes.session.userKey,
+              deviceId: cloudRes.session.deviceId,
               activeSessionToken: cloudRes.session.sessionToken,
               issuedAtMs: cloudRes.session.issuedAtMs,
               deviceLabel: cloudRes.session.deviceLabel,
@@ -3349,9 +3336,19 @@ export const SyncService = {
             message: cloudRes.message
           };
         }
+
+        // TUYỆT ĐỐI không hạ xuống máy chủ cục bộ /api hoặc static- khi đang online và Cloud không hết quota,
+        // tránh trường hợp thiết bị thứ 2 vượt qua khóa phiên 1 thiết bị trên Cloud!
+        if ((typeof navigator === 'undefined' || navigator.onLine) && !FirestoreSyncService.isQuotaExhausted()) {
+          return {
+            success: false,
+            message:
+              'Không thể xác minh trạng thái đăng nhập trên Cloud Firestore do mạng chậm hoặc gián đoạn. Vui lòng thử lại sau giây lát.'
+          };
+        }
       }
 
-      // 2. Fallback tốc độ cao (~20ms) qua máy chủ /api/auth/google-login (khi Firestore chạm hạn mức hoặc mạng Cloud phản hồi chậm >950ms)
+      // 2. Fallback qua máy chủ /api/auth/google-login (chỉ khi ngoại tuyến hoặc Cloud Firestore chạm hạn mức/giới hạn gói)
       try {
         const localUsers = StorageService.getUsers();
         const attemptGoogleServerLogin = (forceOther: boolean) =>
@@ -3492,7 +3489,11 @@ export const SyncService = {
           resolved.isNew || resolved.mutated
             ? StorageService.upsertGoogleUser(resolved.user)
             : resolved.user;
-        const userKey = normUserKey(matched.username);
+        const userKey = resolveConsistentSessionKey({
+          user: matched,
+          email: emailLower,
+          firebaseEmail: authRes.email
+        });
         const staticMap = getStaticSessionsMap();
         const prevStatic = staticMap[userKey];
 
@@ -3589,7 +3590,7 @@ export const SyncService = {
       const deviceId = getDeviceId();
       const deviceLabel = getDeviceLabel();
 
-      const cloudAuthTimeoutMs = isLikelyMobileDevice() ? 12000 : 6000;
+      const cloudAuthTimeoutMs = isLikelyMobileDevice() ? 18000 : 12000;
       let cloudRes = await FirestoreSyncService.loginWithGoogleIdentityOnCloud(
         fbUser,
         deviceId,
@@ -3597,6 +3598,19 @@ export const SyncService = {
         forceFlag,
         cloudAuthTimeoutMs
       );
+      if (
+        !cloudRes.handled &&
+        !FirestoreSyncService.isQuotaExhausted() &&
+        (typeof navigator === 'undefined' || navigator.onLine)
+      ) {
+        cloudRes = await FirestoreSyncService.loginWithGoogleIdentityOnCloud(
+          fbUser,
+          deviceId,
+          deviceLabel,
+          forceFlag,
+          cloudAuthTimeoutMs
+        );
+      }
       if (
         cloudRes.handled &&
         cloudRes.conflict &&
@@ -3664,7 +3678,15 @@ export const SyncService = {
         };
       }
 
-      // Fallback cục bộ qua máy chủ hoặc Storage nếu Cloud lỗi nhất thời
+      if ((typeof navigator === 'undefined' || navigator.onLine) && !FirestoreSyncService.isQuotaExhausted()) {
+        return {
+          success: false,
+          message:
+            'Không thể xác minh trạng thái đăng nhập trên Cloud Firestore do mạng chậm hoặc gián đoạn. Vui lòng thử lại sau giây lát.'
+        };
+      }
+
+      // Fallback cục bộ qua máy chủ hoặc Storage chỉ khi ngoại tuyến hoặc Cloud chạm hạn mức
       try {
         const res = await fetchJson<{
           success: boolean;
@@ -3756,7 +3778,11 @@ export const SyncService = {
           resolved.isNew || resolved.mutated
             ? StorageService.upsertGoogleUser(resolved.user)
             : resolved.user;
-        const userKey = normUserKey(matched.username);
+        const userKey = resolveConsistentSessionKey({
+          user: matched,
+          email: emailLower,
+          firebaseEmail: fbUser.email
+        });
         const nowMs = Date.now();
         const staticSession: ActiveUserSession = {
           userId: matched.id,
@@ -3975,7 +4001,10 @@ export const SyncService = {
             };
           }
           const nowMs = Date.now();
-          const userKey = normUserKey(fastMatched.username);
+          const userKey = resolveConsistentSessionKey({
+            user: fastMatched,
+            fallbackKey: cleanUsername
+          });
           const staticMap = getStaticSessionsMap();
           const prevStatic = staticMap[userKey];
           if (
@@ -4257,7 +4286,10 @@ export const SyncService = {
       }
 
       const nowMs = Date.now();
-      const userKey = normUserKey(matched.username);
+      const userKey = resolveConsistentSessionKey({
+        user: matched,
+        fallbackKey: cleanUsername
+      });
       const staticMap = getStaticSessionsMap();
       const prevStatic = staticMap[userKey];
 
@@ -4350,9 +4382,13 @@ export const SyncService = {
         if (cloudRes.handled) {
           if (cloudRes.success) {
             const matchedCloud = findMatchingUser(StorageService.getUsers(), username);
-            const targetKey = normUserKey(matchedCloud?.username || username);
+            const targetKey = resolveConsistentSessionKey({
+              user: matchedCloud,
+              fallbackKey: username,
+              firebaseEmail: FirestoreSyncService.getCurrentFirebaseUser()?.email
+            });
             const current = getStoredUnifiedSession();
-            if (current && normUserKey(current.session.userKey) === targetKey) {
+            if (current && isSameSessionAccount(current, { userKey: targetKey, userId: matchedCloud?.id, username: matchedCloud?.username || username })) {
               clearStoredUnifiedSession();
             }
           }
@@ -4392,9 +4428,13 @@ export const SyncService = {
         StorageService.applyRemoteMeta({ users: res.users });
       }
 
-      const targetKey = normUserKey(username);
+      const matchedLocal = findMatchingUser(StorageService.getUsers(), username);
+      const targetKey = resolveConsistentSessionKey({
+        user: matchedLocal,
+        fallbackKey: username
+      });
       const current = getStoredUnifiedSession();
-      if (current && normUserKey(current.session.userKey) === targetKey) {
+      if (current && isSameSessionAccount(current, { userKey: targetKey, userId: matchedLocal?.id, username: matchedLocal?.username || username })) {
         clearStoredUnifiedSession();
       }
 
@@ -4402,6 +4442,8 @@ export const SyncService = {
         authChannel?.postMessage({
           type: 'auth:session_force_logout',
           userKey: targetKey,
+          userId: matchedLocal?.id,
+          username: matchedLocal?.username || username,
           deviceLabel,
           at: new Date().toISOString()
         });
@@ -4434,12 +4476,17 @@ export const SyncService = {
           message: 'Mật khẩu xác thực không chính xác.'
         };
       }
-      const userKey = normUserKey(matched.username);
+      const userKey = resolveConsistentSessionKey({
+        user: matched,
+        fallbackKey: username
+      });
       saveStaticSessionEntry(userKey, null);
       try {
         authChannel?.postMessage({
           type: 'auth:session_force_logout',
           userKey,
+          userId: matched.id,
+          username: matched.username,
           deviceLabel,
           at: new Date().toISOString()
         });

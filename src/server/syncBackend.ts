@@ -327,10 +327,17 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
           store.users = mergedU.list;
           if (!isSeedSource) {
             for (const u of store.users) {
-              const uKey = normUserKey(u.username);
+              const uKey = canonicalUserSessionKey(u);
+              const altKey = normUserKey(u.username);
               const uRev = Number(u.sessionRevokedAt) || 0;
               if (uKey && uRev > (store.sessionRevokedBefore[uKey] || 0)) {
                 store.sessionRevokedBefore[uKey] = uRev;
+              }
+              if (altKey && altKey !== uKey && store.sessionRevokedBefore[altKey]) {
+                store.sessionRevokedBefore[uKey] = Math.max(
+                  store.sessionRevokedBefore[uKey] || 0,
+                  store.sessionRevokedBefore[altKey] || 0
+                );
               }
             }
           }
@@ -353,8 +360,12 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
               parsed.sessionRevokedBefore as Record<string, number>
             )) {
               const num = Number(v) || 0;
-              if (num > (store.sessionRevokedBefore[k] || 0)) {
-                store.sessionRevokedBefore[k] = num;
+              const matchedU = store.users.find(
+                (item) => canonicalUserSessionKey(item) === k || normUserKey(item.username) === k
+              );
+              const targetKey = matchedU ? canonicalUserSessionKey(matchedU) : k;
+              if (num > (store.sessionRevokedBefore[targetKey] || 0)) {
+                store.sessionRevokedBefore[targetKey] = num;
               }
             }
           }
@@ -370,9 +381,18 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
               parsed.activeSessions as Record<string, ActiveUserSession>
             )) {
               if (sess && sess.sessionToken && !store.revokedTokens[sess.sessionToken]) {
-                const cleanKey = normUserKey(sess.username || sess.userKey || rawKey);
-                const u = store.users.find((item) => normUserKey(item.username) === cleanKey);
-                const revokedBefore = getRevokedBeforeMs(cleanKey, u);
+                const rawSessKey = normUserKey(sess.userKey || rawKey || sess.username);
+                const u = store.users.find(
+                  (item) =>
+                    canonicalUserSessionKey(item) === rawSessKey ||
+                    normUserKey(item.username) === rawSessKey ||
+                    (sess.userId && item.id === sess.userId)
+                );
+                const cleanKey = u ? canonicalUserSessionKey(u) : rawSessKey;
+                const revokedBefore = Math.max(
+                  getRevokedBeforeMs(cleanKey, u),
+                  rawSessKey !== cleanKey ? getRevokedBeforeMs(rawSessKey, u) : 0
+                );
                 const sessIssued = getSessionIssuedAtMs(sess);
                 if (
                   (revokedBefore > 0 && sessIssued > 0 && sessIssued <= revokedBefore) ||
@@ -696,6 +716,7 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
 
     const nowMs = Date.now();
     const revokedBefore = Math.max(getRevokedBeforeMs(key, user), getRevokedBeforeMs(rawKey, user));
+    const forceLogoutInfo = store.forceLogoutMeta[key] || store.forceLogoutMeta[rawKey];
     let active: ActiveUserSession | undefined = store.activeSessions[key] || store.activeSessions[rawKey];
 
     if (active) {
@@ -705,6 +726,9 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
         (revokedBefore > 0 && activeIssued > 0 && activeIssued <= revokedBefore)
       ) {
         delete store.activeSessions[key];
+        if (rawKey && rawKey !== key) {
+          delete store.activeSessions[rawKey];
+        }
         active = undefined;
       }
     }
@@ -721,11 +745,11 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
       if (active && active.sessionToken !== token) {
         return { valid: false, reason: 'replaced', replacedBy: active };
       }
-      if (store.forceLogoutMeta[key]) {
+      if (forceLogoutInfo) {
         return {
           valid: false,
           reason: 'force_logout',
-          forceLogoutBy: store.forceLogoutMeta[key]
+          forceLogoutBy: forceLogoutInfo
         };
       }
       return { valid: false, reason: 'expired' };
@@ -758,11 +782,11 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
       if (active && getSessionIssuedAtMs(active) > tokenIssuedAtMs && active.deviceId !== params.deviceId) {
         return { valid: false, reason: 'replaced', replacedBy: active };
       }
-      if (store.forceLogoutMeta[key]) {
+      if (forceLogoutInfo) {
         return {
           valid: false,
           reason: 'force_logout',
-          forceLogoutBy: store.forceLogoutMeta[key]
+          forceLogoutBy: forceLogoutInfo
         };
       }
       return { valid: false, reason: 'expired' };
@@ -1007,11 +1031,14 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
 
     const nowMs = Date.now();
     const userKey = canonicalUserSessionKey(user);
+    const altUserKey = normUserKey(user.username);
     const cleanDeviceId = String(deviceId || `dev-${nowMs}`);
     const cleanDeviceLabel = String(deviceLabel || 'Thiết bị khác');
 
     const isForceLogout = Boolean(forceLogoutOtherDevice);
-    const liveOtherSession = getLiveActiveSession(userKey, user, nowMs);
+    const liveOtherSession =
+      getLiveActiveSession(userKey, user, nowMs) ||
+      (altUserKey && altUserKey !== userKey ? getLiveActiveSession(altUserKey, user, nowMs) : undefined);
     if (
       liveOtherSession &&
       !isForceLogout &&
@@ -1035,9 +1062,14 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
       return;
     }
 
-    const prevSession = store.activeSessions[userKey];
+    const prevSession =
+      store.activeSessions[userKey] ||
+      (altUserKey && altUserKey !== userKey ? store.activeSessions[altUserKey] : undefined);
     const prevIssuedAt = getSessionIssuedAtMs(prevSession);
-    const prevRevoked = getRevokedBeforeMs(userKey, user);
+    const prevRevoked = Math.max(
+      getRevokedBeforeMs(userKey, user),
+      altUserKey && altUserKey !== userKey ? getRevokedBeforeMs(altUserKey, user) : 0
+    );
     const issuedAtMs = Math.max(nowMs, prevIssuedAt + 2, prevRevoked + 2);
     const forceRevokedAt = issuedAtMs - 1;
     const nowIso = new Date(nowMs).toISOString();
@@ -1046,11 +1078,17 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
     if (prevSession && prevSession.sessionToken) {
       store.revokedTokens[prevSession.sessionToken] = issuedAtMs;
     }
+    if (altUserKey && altUserKey !== userKey) {
+      delete store.activeSessions[altUserKey];
+    }
     if (isForceLogout || (liveOtherSession && liveOtherSession.deviceId !== cleanDeviceId)) {
       store.sessionRevokedBefore[userKey] = forceRevokedAt;
       store.forceLogoutMeta[userKey] = { at: nowIso, deviceLabel: cleanDeviceLabel };
     } else {
       delete store.forceLogoutMeta[userKey];
+      if (altUserKey && altUserKey !== userKey) {
+        delete store.forceLogoutMeta[altUserKey];
+      }
     }
 
     const replacedPrevious =
@@ -1190,11 +1228,14 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
     user = store.users[matchedIdx];
 
     const userKey = canonicalUserSessionKey(user);
+    const altUserKey = normUserKey(user.username);
     const cleanDeviceId = String(deviceId || `dev-${nowMs}`);
     const cleanDeviceLabel = String(deviceLabel || 'Thiết bị Web');
 
     const isForceLogout = Boolean(forceLogoutOtherDevice);
-    const liveOtherSession = getLiveActiveSession(userKey, user, nowMs);
+    const liveOtherSession =
+      getLiveActiveSession(userKey, user, nowMs) ||
+      (altUserKey && altUserKey !== userKey ? getLiveActiveSession(altUserKey, user, nowMs) : undefined);
     if (
       liveOtherSession &&
       !isForceLogout &&
@@ -1218,9 +1259,14 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
       return;
     }
 
-    const prevSession = store.activeSessions[userKey];
+    const prevSession =
+      store.activeSessions[userKey] ||
+      (altUserKey && altUserKey !== userKey ? store.activeSessions[altUserKey] : undefined);
     const prevIssuedAt = getSessionIssuedAtMs(prevSession);
-    const prevRevoked = getRevokedBeforeMs(userKey, user);
+    const prevRevoked = Math.max(
+      getRevokedBeforeMs(userKey, user),
+      altUserKey && altUserKey !== userKey ? getRevokedBeforeMs(altUserKey, user) : 0
+    );
     const clientProvidedToken = typeof req.body?.sessionToken === 'string' ? req.body.sessionToken.trim() : '';
     const clientProvidedIssuedAt = Number(req.body?.issuedAtMs) || 0;
     const computedIssuedAt = Math.max(nowMs, prevIssuedAt + 2, prevRevoked + 2);
@@ -1232,11 +1278,17 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
     if (prevSession && prevSession.sessionToken && prevSession.sessionToken !== sessionToken) {
       store.revokedTokens[prevSession.sessionToken] = issuedAtMs;
     }
+    if (altUserKey && altUserKey !== userKey) {
+      delete store.activeSessions[altUserKey];
+    }
     if (isForceLogout || (liveOtherSession && liveOtherSession.deviceId !== cleanDeviceId)) {
       store.sessionRevokedBefore[userKey] = forceRevokedAt;
       store.forceLogoutMeta[userKey] = { at: nowIso, deviceLabel: cleanDeviceLabel };
     } else {
       delete store.forceLogoutMeta[userKey];
+      if (altUserKey && altUserKey !== userKey) {
+        delete store.forceLogoutMeta[altUserKey];
+      }
     }
 
     const replacedPrevious =
@@ -1298,7 +1350,11 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
 
   app.post('/api/auth/logout', async (req, res) => {
     const { userKey, username, sessionToken, deviceId } = req.body || {};
-    const key = normUserKey(String(userKey || username || ''));
+    const rawKey = normUserKey(String(userKey || username || ''));
+    const matchedLogoutUser = store.users.find(
+      (u) => canonicalUserSessionKey(u) === rawKey || normUserKey(u.username) === rawKey
+    );
+    const key = matchedLogoutUser ? canonicalUserSessionKey(matchedLogoutUser) : rawKey;
     const token = String(sessionToken || '').trim();
     const nowMs = Date.now();
 
@@ -1308,8 +1364,9 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
       store.revokedTokens[token] = Math.max(nowMs, tokenIssuedAtMs || 1);
     }
 
-    if (key) {
-      const currentActive = store.activeSessions[key];
+    if (key || rawKey) {
+      const targetKey = key || rawKey;
+      const currentActive = store.activeSessions[targetKey] || (rawKey ? store.activeSessions[rawKey] : undefined);
       const activeMatchesToken = Boolean(
         currentActive &&
           ((token && currentActive.sessionToken === token) ||
@@ -1321,7 +1378,10 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
       // Chỉ giải phóng đúng phiên vừa đăng xuất; tuyệt đối không xóa phiên mới nếu người dùng vừa đăng nhập lại ngay lập tức
       // và không nâng user.sessionRevokedAt khi thoát chủ động để tránh xung đột lệch đồng hồ giữa các thiết bị
       if (activeMatchesToken || !currentActive) {
-        delete store.activeSessions[key];
+        delete store.activeSessions[targetKey];
+        if (rawKey && rawKey !== targetKey) {
+          delete store.activeSessions[rawKey];
+        }
       }
 
       store.serverRevision++;
@@ -1329,7 +1389,7 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
       if (token) {
         broadcastRaw({
           type: 'auth:session_expired',
-          userKey: key,
+          userKey: targetKey,
           expiredSessionToken: token
         });
       }
@@ -1376,7 +1436,12 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
       }
 
       const key = check.session.userKey;
-      const userIdx = store.users.findIndex((u) => normUserKey(u.username) === key);
+      const userIdx = store.users.findIndex(
+        (u) =>
+          canonicalUserSessionKey(u) === key ||
+          normUserKey(u.username) === key ||
+          (check.session?.userId && u.id === check.session.userId)
+      );
       const user = userIdx >= 0 ? store.users[userIdx] : undefined;
       const currIssuedAt = getSessionIssuedAtMs(check.session);
       const prevRevoked = getRevokedBeforeMs(key, user);
@@ -1499,10 +1564,19 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
       return;
     }
 
-    const userKey = normUserKey(user.username);
-    const prevActive = getLiveActiveSession(userKey, user, nowMs) || store.activeSessions[userKey];
+    const userKey = canonicalUserSessionKey(user);
+    const altUserKey = normUserKey(user.username);
+    const prevActive =
+      getLiveActiveSession(userKey, user, nowMs) ||
+      store.activeSessions[userKey] ||
+      (altUserKey && altUserKey !== userKey
+        ? getLiveActiveSession(altUserKey, user, nowMs) || store.activeSessions[altUserKey]
+        : undefined);
     const prevIssuedAt = getSessionIssuedAtMs(prevActive);
-    const prevRevoked = getRevokedBeforeMs(userKey, user);
+    const prevRevoked = Math.max(
+      getRevokedBeforeMs(userKey, user),
+      altUserKey && altUserKey !== userKey ? getRevokedBeforeMs(altUserKey, user) : 0
+    );
     const revokedAt = Math.max(nowMs, prevIssuedAt, prevRevoked + 1);
     const nowIso = new Date(revokedAt).toISOString();
 
@@ -1510,6 +1584,9 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
       store.revokedTokens[prevActive.sessionToken] = revokedAt;
     }
     delete store.activeSessions[userKey];
+    if (altUserKey && altUserKey !== userKey) {
+      delete store.activeSessions[altUserKey];
+    }
     store.sessionRevokedBefore[userKey] = revokedAt;
     store.forceLogoutMeta[userKey] = { at: nowIso, deviceLabel: cleanDeviceLabel };
 
@@ -1578,7 +1655,9 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
   app.get('/api/sync/manifest', (_req, res) => {
     const nowMs = Date.now();
     for (const sKey of Object.keys(store.activeSessions)) {
-      const u = store.users.find((item) => normUserKey(item.username) === sKey);
+      const u = store.users.find(
+        (item) => canonicalUserSessionKey(item) === sKey || normUserKey(item.username) === sKey
+      );
       getLiveActiveSession(sKey, u, nowMs);
     }
 
@@ -1657,22 +1736,30 @@ export function createSyncBackend(options: SyncBackendOptions = {}): SyncBackend
     const validActiveUserKeys = new Set<string>();
     for (let i = 0; i < store.users.length; i++) {
       const u = store.users[i];
-      const uKey = normUserKey(u.username);
+      const uKey = canonicalUserSessionKey(u);
+      const altKey = normUserKey(u.username);
       const uRev = Number(u.sessionRevokedAt) || 0;
       if (uKey && uRev > (store.sessionRevokedBefore[uKey] || 0)) {
         store.sessionRevokedBefore[uKey] = uRev;
       }
+      const keysToCheck = altKey && altKey !== uKey ? [uKey, altKey] : [uKey];
       if (u.isActive) {
-        validActiveUserKeys.add(uKey);
-        const sess = store.activeSessions[uKey];
-        if (sess && uRev > 0 && getSessionIssuedAtMs(sess) <= uRev) {
-          delete store.activeSessions[uKey];
-          anyChanged = true;
+        for (const k of keysToCheck) {
+          validActiveUserKeys.add(k);
+          const sess = store.activeSessions[k];
+          if (sess && uRev > 0 && getSessionIssuedAtMs(sess) <= uRev) {
+            delete store.activeSessions[k];
+            anyChanged = true;
+          }
         }
-      } else if (store.activeSessions[uKey]) {
-        delete store.activeSessions[uKey];
-        anyChanged = true;
-        broadcastRaw({ type: 'auth:user_disabled', userKey: uKey });
+      } else {
+        for (const k of keysToCheck) {
+          if (store.activeSessions[k]) {
+            delete store.activeSessions[k];
+            anyChanged = true;
+            broadcastRaw({ type: 'auth:user_disabled', userKey: k });
+          }
+        }
       }
     }
     for (const sKey of Object.keys(store.activeSessions)) {
