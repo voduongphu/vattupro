@@ -3505,7 +3505,8 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                   </div>
                 )}
 
-                <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                <div className="border border-slate-200 rounded-xl overflow-clip bg-white">
+                  <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs min-w-[1560px]">
                     <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
                       <tr>
@@ -3814,6 +3815,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                       )}
                     </tbody>
                   </table>
+                  </div>
 
                   {totalFormItemPages > 1 && (
                     <PaginationBar
@@ -3822,6 +3824,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                       pageSize={FORM_ITEM_PAGE_SIZE}
                       onPageChange={setFormItemPage}
                       itemLabel="dòng vật tư"
+                      sticky
                     />
                   )}
                 </div>
@@ -4135,7 +4138,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
             </div>
 
             <div className="p-3.5 sm:p-4 overflow-y-auto overscroll-contain flex-1">
-              <div className="border border-slate-200 rounded-xl overflow-hidden">
+              <div className="border border-slate-200 rounded-xl overflow-clip bg-white">
                 <div className="max-h-[58dvh] overflow-x-auto overflow-y-auto overscroll-contain">
                   <table className="w-full min-w-[1080px] text-left text-xs">
                     <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200 sticky top-0 z-10">
@@ -4298,6 +4301,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                   onPageSizeChange={setStockPageSize}
                   pageSizeOptions={[50, 100, 200]}
                   itemLabel="mặt hàng tồn"
+                  sticky
                 />
               </div>
             </div>
@@ -4509,7 +4513,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3 sm:top-2.5" />
               </div>
 
-              <div className="border border-slate-200 rounded-xl overflow-hidden">
+              <div className="border border-slate-200 rounded-xl overflow-clip bg-white">
                 <div className="max-h-[54dvh] overflow-x-auto overflow-y-auto">
                   <table className="w-full min-w-[960px] text-left text-xs">
                     <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200 sticky top-0">
@@ -4618,6 +4622,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                   onPageSizeChange={setDetailPageSize}
                   pageSizeOptions={[50, 100, 200]}
                   itemLabel="mục hàng"
+                  sticky
                 />
               </div>
             </div>

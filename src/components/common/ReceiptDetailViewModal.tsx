@@ -358,7 +358,7 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3 sm:top-2.5" />
           </div>
 
-          <div className="border border-slate-200 rounded-xl overflow-hidden">
+          <div className="border border-slate-200 rounded-xl overflow-clip bg-white">
             <div className="max-h-[54dvh] overflow-x-auto overflow-y-auto">
               {inbound ? (
                 <table className="w-full min-w-[980px] text-left text-xs">
@@ -592,6 +592,7 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
               onPageSizeChange={setDetailPageSize}
               pageSizeOptions={[50, 100, 200]}
               itemLabel="mục hàng"
+              sticky
             />
           </div>
         </div>
