@@ -232,6 +232,7 @@ export const ReceiptPrintModal: React.FC<ReceiptPrintModalProps> = ({
   const code = isReceive ? inbound!.receiptCode : outbound!.issueCode;
   const rawDate = isReceive ? inbound!.receiptDate : outbound!.issueDate;
   const startRowNum = (safePage - 1) * PRINT_PAGE_SIZE;
+  const isLastPreviewPage = safePage === totalPages;
 
   const trimmedDept = customDepartment.trim().toUpperCase();
   const deptPrefix = language === 'en' ? 'DEPARTMENT:' : 'BỘ PHẬN:';
@@ -754,45 +755,46 @@ export const ReceiptPrintModal: React.FC<ReceiptPrintModalProps> = ({
                           </tr>
                         );
                       })}
-                      {blankRowsArray.map((bIdx) => (
-                        <tr key={`blank-in-${bIdx}`} className="h-[21px]">
-                          <td className="border border-black px-1 py-0.5 text-center align-middle">
-                            {startRowNum + visibleItems.length + bIdx + 1}
+                      {isLastPreviewPage &&
+                        blankRowsArray.map((bIdx) => (
+                          <tr key={`blank-in-${bIdx}`} className="h-[21px]">
+                            <td className="border border-black px-1 py-0.5 text-center align-middle">
+                              {startRowNum + visibleItems.length + bIdx + 1}
+                            </td>
+                            <td className="border border-black px-1.5 py-0.5" />
+                            <td className="border border-black px-2 py-0.5" />
+                            <td className="border border-black px-1.5 py-0.5" />
+                            <td className="border border-black px-1.5 py-0.5" />
+                            <td className="border border-black px-1 py-0.5" />
+                            <td className="border border-black px-1.5 py-0.5" />
+                            <td className="border border-black px-1.5 py-0.5 text-right align-middle">-</td>
+                            <td className="border border-black px-1.5 py-0.5 text-right align-middle">-</td>
+                            <td className="border border-black px-1.5 py-0.5" />
+                          </tr>
+                        ))}
+                      {isLastPreviewPage && (
+                        <tr className="font-bold border-t-[1.5px] border-black h-[34px]">
+                          <td className="border border-black px-1 py-1.5" />
+                          <td className="border border-black px-1 py-1.5 text-center uppercase whitespace-nowrap align-middle">
+                            TỔNG CỘNG
                           </td>
-                          <td className="border border-black px-1.5 py-0.5" />
-                          <td className="border border-black px-2 py-0.5" />
-                          <td className="border border-black px-1.5 py-0.5" />
-                          <td className="border border-black px-1.5 py-0.5" />
-                          <td className="border border-black px-1 py-0.5" />
-                          <td className="border border-black px-1.5 py-0.5" />
-                          <td className="border border-black px-1.5 py-0.5 text-right align-middle">-</td>
-                          <td className="border border-black px-1.5 py-0.5 text-right align-middle">-</td>
-                          <td className="border border-black px-1.5 py-0.5" />
+                          <td className="border border-black px-2 py-1.5" />
+                          <td className="border border-black px-1.5 py-1.5" />
+                          <td className="border border-black px-1.5 py-1.5 text-right tabular-nums align-middle">
+                            {formatTotalQtyOrDash(totals.totalQty)}
+                          </td>
+                          <td className="border border-black px-1 py-1.5" />
+                          <td className="border border-black px-1.5 py-1.5 text-right tabular-nums align-middle">
+                            {formatWeightKg(totals.totalWeight)}
+                          </td>
+                          <td className="border border-black px-1.5 py-1.5" />
+                          <td className="border border-black px-1.5 py-1.5 text-right tabular-nums align-middle">
+                            {formatMoneyOrDash(totals.totalAmount)}
+                          </td>
+                          <td className="border border-black px-1.5 py-1.5" />
                         </tr>
-                      ))}
+                      )}
                     </tbody>
-                    <tfoot>
-                      <tr className="font-bold border-t-[1.5px] border-black h-[34px]">
-                        <td className="border border-black px-1 py-1.5" />
-                        <td className="border border-black px-1 py-1.5 text-center uppercase whitespace-nowrap align-middle">
-                          TỔNG CỘNG
-                        </td>
-                        <td className="border border-black px-2 py-1.5" />
-                        <td className="border border-black px-1.5 py-1.5" />
-                        <td className="border border-black px-1.5 py-1.5 text-right tabular-nums align-middle">
-                          {formatTotalQtyOrDash(totals.totalQty)}
-                        </td>
-                        <td className="border border-black px-1 py-1.5" />
-                        <td className="border border-black px-1.5 py-1.5 text-right tabular-nums align-middle">
-                          {formatWeightKg(totals.totalWeight)}
-                        </td>
-                        <td className="border border-black px-1.5 py-1.5" />
-                        <td className="border border-black px-1.5 py-1.5 text-right tabular-nums align-middle">
-                          {formatMoneyOrDash(totals.totalAmount)}
-                        </td>
-                        <td className="border border-black px-1.5 py-1.5" />
-                      </tr>
-                    </tfoot>
                   </table>
                 ) : (
                   /* BẢNG PHIẾU XUẤT KHO (8 CỘT - QN-OPR-PR11-FM06) */
@@ -846,39 +848,40 @@ export const ReceiptPrintModal: React.FC<ReceiptPrintModalProps> = ({
                           </td>
                         </tr>
                       ))}
-                      {blankRowsArray.map((bIdx) => (
-                        <tr key={`blank-out-${bIdx}`} className="h-[21px]">
-                          <td className="border border-black px-1 py-0.5 text-center align-middle">
-                            {startRowNum + visibleItems.length + bIdx + 1}
+                      {isLastPreviewPage &&
+                        blankRowsArray.map((bIdx) => (
+                          <tr key={`blank-out-${bIdx}`} className="h-[21px]">
+                            <td className="border border-black px-1 py-0.5 text-center align-middle">
+                              {startRowNum + visibleItems.length + bIdx + 1}
+                            </td>
+                            <td className="border border-black px-1.5 py-0.5" />
+                            <td className="border border-black px-2 py-0.5" />
+                            <td className="border border-black px-1.5 py-0.5" />
+                            <td className="border border-black px-1.5 py-0.5" />
+                            <td className="border border-black px-1 py-0.5" />
+                            <td className="border border-black px-1.5 py-0.5" />
+                            <td className="border border-black px-1.5 py-0.5" />
+                          </tr>
+                        ))}
+                      {isLastPreviewPage && (
+                        <tr className="font-bold border-t-[1.5px] border-black h-[34px]">
+                          <td className="border border-black px-1 py-1.5" />
+                          <td className="border border-black px-1.5 py-1.5 text-center uppercase whitespace-nowrap align-middle">
+                            TỔNG CỘNG
                           </td>
-                          <td className="border border-black px-1.5 py-0.5" />
-                          <td className="border border-black px-2 py-0.5" />
-                          <td className="border border-black px-1.5 py-0.5" />
-                          <td className="border border-black px-1.5 py-0.5" />
-                          <td className="border border-black px-1 py-0.5" />
-                          <td className="border border-black px-1.5 py-0.5" />
-                          <td className="border border-black px-1.5 py-0.5" />
+                          <td className="border border-black px-2 py-1.5" />
+                          <td className="border border-black px-1.5 py-1.5" />
+                          <td className="border border-black px-1.5 py-1.5 text-right tabular-nums align-middle">
+                            {formatTotalQtyOrDash(totals.totalQty)}
+                          </td>
+                          <td className="border border-black px-1 py-1.5" />
+                          <td className="border border-black px-1.5 py-1.5 text-right tabular-nums align-middle">
+                            {formatWeightKg(totals.totalWeight)}
+                          </td>
+                          <td className="border border-black px-1.5 py-1.5" />
                         </tr>
-                      ))}
+                      )}
                     </tbody>
-                    <tfoot>
-                      <tr className="font-bold border-t-[1.5px] border-black h-[34px]">
-                        <td className="border border-black px-1 py-1.5" />
-                        <td className="border border-black px-1.5 py-1.5 text-center uppercase whitespace-nowrap align-middle">
-                          TỔNG CỘNG
-                        </td>
-                        <td className="border border-black px-2 py-1.5" />
-                        <td className="border border-black px-1.5 py-1.5" />
-                        <td className="border border-black px-1.5 py-1.5 text-right tabular-nums align-middle">
-                          {formatTotalQtyOrDash(totals.totalQty)}
-                        </td>
-                        <td className="border border-black px-1 py-1.5" />
-                        <td className="border border-black px-1.5 py-1.5 text-right tabular-nums align-middle">
-                          {formatWeightKg(totals.totalWeight)}
-                        </td>
-                        <td className="border border-black px-1.5 py-1.5" />
-                      </tr>
-                    </tfoot>
                   </table>
                 )}
               </div>

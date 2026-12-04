@@ -190,6 +190,10 @@
     display: table-header-group;
   }
 
+  .vtp-voucher-table tfoot {
+    display: table-row-group;
+  }
+
   .vtp-voucher-table tr {
     break-inside: avoid;
     page-break-inside: avoid;
