@@ -665,7 +665,7 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
       )}
 
       {/* Materials Table */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-clip">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[820px] text-left text-sm">
             <thead className="bg-slate-50/80 text-slate-600 border-b border-slate-200 text-xs font-semibold uppercase tracking-wider">
@@ -807,6 +807,7 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
           onPageSizeChange={setPageSize}
           pageSizeOptions={[50, 100, 200]}
           itemLabel="vật tư"
+          sticky={totalPages > 1}
         />
       </div>
 

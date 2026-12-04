@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { User, UserRole, Warehouse } from '../../types/inventory';
 import {
@@ -21,6 +21,7 @@ import {
   History
 } from 'lucide-react';
 import { ConfirmDeleteModal } from '../common/ConfirmDeleteModal';
+import { PaginationBar } from '../common/PaginationBar';
 import { LoginHistoryModal } from './LoginHistoryModal';
 import { ModalGuard, ModalCloseButton } from '../../context/ModalContext';
 import {
@@ -39,6 +40,8 @@ export const UserManager: React.FC = () => {
   const { users, currentUser, isAdmin, addUser, updateUser, deleteUser } = useAuth();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedRole, setSelectedRole] = useState<string>('all');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
   const [warehouses, setWarehouses] = useState<Warehouse[]>(() => StorageService.getWarehouses());
   const [cloudState, setCloudState] = useState(() => SyncService.getCloudState());
 
@@ -316,15 +319,31 @@ export const UserManager: React.FC = () => {
       });
 
   const normalizedSearch = searchTerm.normalize('NFC').toLowerCase();
-  const filteredUsers = visibleUsers.filter((u) => {
-    const matchesSearch =
-      u.fullName.normalize('NFC').toLowerCase().includes(normalizedSearch) ||
-      (u.email && u.email.toLowerCase().includes(normalizedSearch)) ||
-      u.username.normalize('NFC').toLowerCase().includes(normalizedSearch) ||
-      (u.department && u.department.normalize('NFC').toLowerCase().includes(normalizedSearch));
-    const matchesRole = selectedRole === 'all' || u.role === selectedRole;
-    return matchesSearch && matchesRole;
-  });
+  const filteredUsers = useMemo(
+    () =>
+      visibleUsers.filter((u) => {
+        const matchesSearch =
+          u.fullName.normalize('NFC').toLowerCase().includes(normalizedSearch) ||
+          (u.email && u.email.toLowerCase().includes(normalizedSearch)) ||
+          u.username.normalize('NFC').toLowerCase().includes(normalizedSearch) ||
+          (u.department && u.department.normalize('NFC').toLowerCase().includes(normalizedSearch));
+        const matchesRole = selectedRole === 'all' || u.role === selectedRole;
+        return matchesSearch && matchesRole;
+      }),
+    [visibleUsers, normalizedSearch, selectedRole]
+  );
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, selectedRole]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredUsers.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+
+  const pagedUsers = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return filteredUsers.slice(start, start + pageSize);
+  }, [filteredUsers, safePage, pageSize]);
 
   const getRoleBadge = (role: UserRole) => {
     switch (role) {
@@ -511,7 +530,7 @@ export const UserManager: React.FC = () => {
       </div>
 
       {/* Table of Users */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-clip">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[760px] text-left text-sm">
             <thead className="bg-slate-50/80 text-slate-600 border-b border-slate-200 text-xs font-semibold uppercase tracking-wider">
@@ -526,14 +545,14 @@ export const UserManager: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredUsers.length === 0 ? (
+              {pagedUsers.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-6 py-12 text-center text-slate-400">
                     Không tìm thấy người sử dụng nào phù hợp điều kiện tìm kiếm.
                   </td>
                 </tr>
               ) : (
-                filteredUsers.map((u) => {
+                pagedUsers.map((u) => {
                   const isMainAdmin = isBootstrappedAdminUser(u);
                   const displayEmail = isMainAdmin ? BOOTSTRAPPED_ADMIN_EMAIL : u.email || '';
                   return (
@@ -706,6 +725,16 @@ export const UserManager: React.FC = () => {
             </tbody>
           </table>
         </div>
+        <PaginationBar
+          currentPage={safePage}
+          totalItems={filteredUsers.length}
+          pageSize={pageSize}
+          onPageChange={setCurrentPage}
+          onPageSizeChange={setPageSize}
+          pageSizeOptions={[10, 25, 50, 100]}
+          itemLabel="người sử dụng"
+          sticky={totalPages > 1}
+        />
       </div>
 
       {/* Modal Thêm tài khoản Google mới */}

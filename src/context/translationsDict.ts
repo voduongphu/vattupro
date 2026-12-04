@@ -1056,6 +1056,7 @@ export const COMPREHENSIVE_UI_PHRASES_EN: Record<string, string> = {
   'các vật tư đã chọn': 'the selected materials',
   'toàn bộ danh mục vật tư': 'the entire materials catalog',
   'tài khoản người sử dụng': 'this user account',
+  'người sử dụng': 'users',
   'trang': 'page',
 
   // ===== SPLIT SHORT LABELS & ADDITIONAL SYSTEM PHRASES =====
