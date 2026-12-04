@@ -294,7 +294,7 @@ export const COMPREHENSIVE_UI_PHRASES_EN: Record<string, string> = {
   'Ví dụ: Phục vụ công tác thi công UG piping': 'e.g., For UG piping installation works',
   'Tìm & chọn nhanh từ tồn kho bên dưới hoặc thêm dòng thủ công':
     'Quickly search & select from stock below or add a manual row',
-  '🔍 Tìm nhanh vật tư từ Tồn kho (gõ Mã VT, Tên VT, Vị trí lưu kho/bãi, Mã lô / Số kiện, Packing List...)':
+  'Tìm nhanh vật tư từ Tồn kho (gõ Mã VT, Tên VT, Vị trí lưu kho/bãi, Mã lô / Số kiện, Packing List...)':
     'Search materials from Stock (type Material Code, Name, Storage Location, Batch/Package No., Packing List...)',
   'Gõ tìm nhanh Mã vật tư, Tên vật tư, Mã lô / Số kiện, Packing List...':
     'Quick search Material Code, Name, Batch/Package No., Packing List...',

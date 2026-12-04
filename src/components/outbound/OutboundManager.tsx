@@ -254,8 +254,27 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
   // Thanh tìm kiếm nhanh từ tồn kho trực tiếp trong Form lập phiếu
   const [quickStockQuery, setQuickStockQuery] = useState('');
   const [isQuickStockOpen, setIsQuickStockOpen] = useState(false);
+  const quickStockInputWrapRef = useRef<HTMLDivElement | null>(null);
+  const quickStockDropdownRef = useRef<HTMLDivElement | null>(null);
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
   const pasteNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!isQuickStockOpen) return;
+    const handleOutsidePointerDown = (event: MouseEvent | TouchEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (quickStockInputWrapRef.current?.contains(target)) return;
+      if (quickStockDropdownRef.current?.contains(target)) return;
+      setIsQuickStockOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutsidePointerDown, true);
+    document.addEventListener('touchstart', handleOutsidePointerDown, true);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsidePointerDown, true);
+      document.removeEventListener('touchstart', handleOutsidePointerDown, true);
+    };
+  }, [isQuickStockOpen]);
 
   // Gợi ý Số kiện (Package No.) còn tồn kho theo Mã/Tên vật tư trên từng dòng phiếu xuất
   const [activePkgDropdown, setActivePkgDropdown] = useState<{
@@ -340,6 +359,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
     if (!isCreateModalOpen) {
       clearAllPendingAiCodeTasks();
       closePackageDropdown();
+      setIsQuickStockOpen(false);
       setPasteNotice(null);
       if (pasteNoticeTimerRef.current) {
         clearTimeout(pasteNoticeTimerRef.current);
@@ -3312,7 +3332,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                 {/* Thanh tìm kiếm & chọn nhanh từ tồn kho trực tiếp */}
                 <div className="relative bg-blue-50/70 p-2.5 rounded-xl border border-blue-200/80">
                   <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                    <div className="relative flex-1">
+                    <div ref={quickStockInputWrapRef} className="relative flex-1">
                       <input
                         type="text"
                         data-quick-search="modal"
@@ -3323,10 +3343,10 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                           setIsQuickStockOpen(true);
                         }}
                         onPaste={handleQuickStockPaste}
-                        placeholder="🔍 Tìm nhanh vật tư từ Tồn kho (gõ Mã VT, Tên VT, Vị trí lưu kho/bãi, Mã lô / Số kiện, Packing List...)"
+                        placeholder="Tìm nhanh vật tư từ Tồn kho (gõ Mã VT, Tên VT, Vị trí lưu kho/bãi, Mã lô / Số kiện, Packing List...)"
                         className="w-full pl-9 pr-9 py-2 bg-white border border-blue-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-blue-500 outline-none shadow-xs"
                       />
-                      <Search className="w-4 h-4 text-blue-600 absolute left-3 top-2.5" />
+                      <Search className="w-4 h-4 text-blue-600 absolute left-3 top-2.5 pointer-events-none" />
                       {quickStockQuery && (
                         <button
                           type="button"
@@ -3352,7 +3372,10 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
 
                   {/* Dropdown gợi ý tồn kho khả dụng */}
                   {isQuickStockOpen && (
-                    <div className="absolute left-2.5 right-2.5 top-full mt-1.5 bg-white rounded-xl shadow-2xl border border-slate-200 z-30 max-h-80 overflow-y-auto animate-in fade-in slide-in-from-top-1">
+                    <div
+                      ref={quickStockDropdownRef}
+                      className="absolute left-2.5 right-2.5 top-full mt-1.5 bg-white rounded-xl shadow-2xl border border-slate-200 z-30 max-h-80 overflow-y-auto animate-in fade-in slide-in-from-top-1"
+                    >
                       <div className="p-2.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between text-[11px] text-slate-600 font-semibold sticky top-0 bg-slate-50/95 backdrop-blur-xs z-10">
                         <span>
                           Gợi ý tồn kho khả dụng ({quickStockSuggestions.length} kết quả
