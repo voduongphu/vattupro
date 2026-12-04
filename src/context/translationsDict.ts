@@ -304,6 +304,8 @@ export const COMPREHENSIVE_UI_PHRASES_EN: Record<string, string> = {
   'Hiện tại': 'Current',
   'Kho hiện tại': 'Current Warehouse',
   '(Đang chọn)': '(Selected)',
+  'Thêm dòng': 'Add Row',
+  'Chọn xuất': 'Select Issue',
   '+ Thêm dòng': '+ Add Row',
   '+ Chọn xuất': '+ Select Issue',
   '✓ Đã có trong phiếu': '✓ Already in voucher',

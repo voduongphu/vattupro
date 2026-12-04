@@ -3489,7 +3489,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                                     className="mt-1.5 px-2.5 py-1 rounded-lg font-bold text-[11px] transition shadow-xs inline-flex items-center gap-1 bg-blue-600 hover:bg-blue-700 text-white"
                                   >
                                     <Plus className="w-3.5 h-3.5" />
-                                    <span>{isAdded ? '+ Thêm dòng' : '+ Chọn xuất'}</span>
+                                    <span>{isAdded ? 'Thêm dòng' : 'Chọn xuất'}</span>
                                   </button>
                                 </div>
                               </div>
