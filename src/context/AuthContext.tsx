@@ -87,6 +87,9 @@ interface AuthContextType {
   sessionKickNotice: string | null;
   sessionKickAlert: SessionKickAlert | null;
   isKickModalOpen: boolean;
+  isResumingRedirect: boolean;
+  redirectAuthNotice: LoginActionResult | null;
+  clearRedirectAuthNotice: () => void;
   acknowledgeKickModal: () => void;
   clearSessionKickNotice: () => void;
   replacedOtherDeviceAlert: ReplacedOtherDeviceAlert | null;
@@ -151,6 +154,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   });
   const [isKickModalOpen, setIsKickModalOpen] = useState<boolean>(() => Boolean(SyncService.getPersistedKickNotice()));
   const [replacedOtherDeviceAlert, setReplacedOtherDeviceAlert] = useState<ReplacedOtherDeviceAlert | null>(null);
+  const [isResumingRedirect, setIsResumingRedirect] = useState<boolean>(() =>
+    SyncService.isResumingGoogleRedirect()
+  );
+  const [redirectAuthNotice, setRedirectAuthNotice] = useState<LoginActionResult | null>(null);
+
+  const clearRedirectAuthNotice = () => {
+    setRedirectAuthNotice(null);
+  };
 
   const acknowledgeKickModal = () => {
     setIsKickModalOpen(false);
@@ -177,6 +188,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   useEffect(() => {
+    return SyncService.subscribeRedirectResumeState(setIsResumingRedirect);
+  }, []);
+
+  useEffect(() => {
     refreshUsers();
     const unified = SyncService.getUnifiedSession();
     if (unified) {
@@ -197,6 +212,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (!res) return;
         refreshUsers();
         if (res.success && res.user) {
+          setRedirectAuthNotice(null);
           if (res.replacedSession) {
             const prevDevice = res.replacedSession.deviceLabel || 'Thiết bị khác';
             setReplacedOtherDeviceAlert({
@@ -206,6 +222,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             });
           }
           setCurrentUser(res.user);
+        } else {
+          setRedirectAuthNotice({
+            success: false,
+            conflict: res.conflict,
+            activeSession: res.activeSession,
+            matchedUsername: res.user?.username,
+            message: res.message || 'Không thể hoàn tất đăng nhập bằng tài khoản Google.'
+          });
         }
       })();
     }
@@ -281,6 +305,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     reuseExistingAccount = false
   ): Promise<LoginActionResult> => {
     clearSessionKickNotice();
+    setRedirectAuthNotice(null);
     setReplacedOtherDeviceAlert(null);
     const res = await SyncService.loginWithGoogleCloud({
       forceLogoutOtherDevice,
@@ -483,6 +508,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         sessionKickNotice: sessionKickAlert?.message || null,
         sessionKickAlert,
         isKickModalOpen,
+        isResumingRedirect,
+        redirectAuthNotice,
+        clearRedirectAuthNotice,
         acknowledgeKickModal,
         clearSessionKickNotice,
         replacedOtherDeviceAlert,

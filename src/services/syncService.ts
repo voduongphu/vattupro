@@ -45,6 +45,7 @@ import {
   shouldUpdateLastSyncTimestamp,
   evaluatePreSyncCheck,
   shouldSkipAutoCloudActivity,
+  shouldAllowBackgroundCloudSync,
   determineCloudSyncToggleAction,
   createSyncTransferTracker,
   estimateUtf8ByteLength,
@@ -203,6 +204,21 @@ let startupRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let startupRetryAttempt = 0;
 let authChannel: BroadcastChannel | null = null;
 let lastKnownOsdRev = 0;
+let pendingRedirectResumePromise: Promise<LoginServerResult | null> | null = null;
+let isResumingRedirectFlag = FirestoreSyncService.hasPendingGoogleRedirect();
+const redirectResumeListeners = new Set<(resuming: boolean) => void>();
+
+function setResumingRedirectState(resuming: boolean): void {
+  if (isResumingRedirectFlag === resuming) return;
+  isResumingRedirectFlag = resuming;
+  redirectResumeListeners.forEach((cb) => {
+    try {
+      cb(resuming);
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
 
 function clearStartupRetryTimer(): void {
   if (startupRetryTimer) {
@@ -215,7 +231,7 @@ function finishAuthTransition(): void {
   authTransitionCount = Math.max(0, authTransitionCount - 1);
   if (authTransitionCount > 0) return;
 
-  const hasSession = Boolean(getStoredUnifiedSession() || FirestoreSyncService.hasAuthenticatedCloudUser());
+  const hasSession = Boolean(getStoredUnifiedSession());
   if (!hasSession) {
     pendingReconcile = false;
     pendingForceManifestRefresh = false;
@@ -1636,25 +1652,26 @@ async function reconcileInternal(options?: {
     };
   }
 
-  // Chỉ chạy đồng bộ khi người dùng đã đăng nhập (tránh việc thiết bị vừa xóa cache chưa login đẩy data rỗng)
-  if (!getStoredUnifiedSession() && !FirestoreSyncService.hasAuthenticatedCloudUser()) {
-    return {
-      cloudSuccess: false,
-      localSuccess: false,
-      error: 'Chưa đăng nhập phiên làm việc.'
-    };
-  }
-
-  // Không bao giờ chạy đồng bộ dữ liệu nặng tranh chấp băng thông khi người dùng đang thực hiện đăng nhập
-  if (authTransitionCount > 0) {
-    if (shouldQueueReconcileDuringAuthTransition(options)) {
+  // Chỉ chạy đồng bộ khi người dùng đã có phiên đăng nhập hợp lệ và không đang trong thao tác đăng nhập
+  if (
+    !shouldAllowBackgroundCloudSync({
+      hasUnifiedSession: Boolean(getStoredUnifiedSession()),
+      connectionPaused: FirestoreSyncService.isConnectionPaused(),
+      isManualTrigger: options?.trigger === 'manual',
+      isInteractiveAuth: authTransitionCount > 0
+    })
+  ) {
+    if (authTransitionCount > 0 && shouldQueueReconcileDuringAuthTransition(options)) {
       pendingReconcile = true;
       if (options?.forceManifestRefresh) pendingForceManifestRefresh = true;
     }
     return {
       cloudSuccess: false,
       localSuccess: false,
-      error: 'Đang hoàn tất xác thực đăng nhập, vui lòng thử lại sau giây lát.'
+      error:
+        authTransitionCount > 0
+          ? 'Đang hoàn tất xác thực đăng nhập, vui lòng thử lại sau giây lát.'
+          : 'Chưa đăng nhập phiên làm việc.'
     };
   }
 
@@ -2384,6 +2401,7 @@ export const SyncService = {
             void verifySessionHeartbeat(true);
           }
           if (
+            current &&
             FirestoreSyncService.hasAuthenticatedCloudUser() &&
             !FirestoreSyncService.isQuotaExhausted()
           ) {
@@ -3142,6 +3160,7 @@ export const SyncService = {
     reuseExistingAccount?: boolean;
   }): Promise<LoginServerResult> {
     authTransitionCount++;
+    FirestoreSyncService.beginInteractiveAuth();
     ++authAttemptEpoch;
     const forceFlag = Boolean(options?.forceLogoutOtherDevice);
 
@@ -3205,8 +3224,9 @@ export const SyncService = {
       const deviceLabel = getDeviceLabel();
 
       // 1. Ưu tiên cấp phiên tốc độ cao & khóa 1 thiết bị nguyên tử trên Cloud Firestore
-      const cloudAuthTimeoutMs = isLikelyMobileDevice() ? 18000 : 12000;
+      const cloudAuthTimeoutMs = isLikelyMobileDevice() ? 25000 : 14000;
       if (authRes.cloudReady && authRes.fbUser && !FirestoreSyncService.isQuotaExhausted()) {
+        const cloudAttemptStartMs = Date.now();
         let cloudRes = await FirestoreSyncService.loginWithGoogleIdentityOnCloud(
           authRes.fbUser,
           deviceId,
@@ -3217,6 +3237,7 @@ export const SyncService = {
 
         if (
           !cloudRes.handled &&
+          Date.now() - cloudAttemptStartMs < 8000 &&
           !FirestoreSyncService.isQuotaExhausted() &&
           (typeof navigator === 'undefined' || navigator.onLine)
         ) {
@@ -3569,48 +3590,76 @@ export const SyncService = {
         };
       }
     } finally {
+      FirestoreSyncService.endInteractiveAuth();
       finishAuthTransition();
     }
   },
 
+  isResumingGoogleRedirect(): boolean {
+    return isResumingRedirectFlag;
+  },
+
+  subscribeRedirectResumeState(listener: (resuming: boolean) => void): () => void {
+    redirectResumeListeners.add(listener);
+    try {
+      listener(isResumingRedirectFlag);
+    } catch {
+      // ignore
+    }
+    return () => {
+      redirectResumeListeners.delete(listener);
+    };
+  },
+
   async resumePendingGoogleRedirectLogin(): Promise<LoginServerResult | null> {
-    const redirectRes = await FirestoreSyncService.consumePendingGoogleRedirect();
-    if (!redirectRes.hasResult || !redirectRes.fbUser || !redirectRes.fbUser.email) {
-      return null;
+    if (pendingRedirectResumePromise) {
+      return pendingRedirectResumePromise;
     }
 
-    authTransitionCount++;
-    const forceFlag = Boolean(redirectRes.forceLogoutOtherDevice);
-    try {
-      await StorageService.init();
-      const fbUser = redirectRes.fbUser;
-      const emailLower = fbUser.email!.trim().toLowerCase();
-      const displayName = fbUser.displayName || null;
-      const uid = fbUser.uid || null;
-      const deviceId = getDeviceId();
-      const deviceLabel = getDeviceLabel();
+    const runResume = async (): Promise<LoginServerResult | null> => {
+      const hadPendingFlag = FirestoreSyncService.hasPendingGoogleRedirect();
+      setResumingRedirectState(hadPendingFlag);
+      authTransitionCount++;
+      FirestoreSyncService.beginInteractiveAuth();
+      try {
+        const redirectRes = await FirestoreSyncService.consumePendingGoogleRedirect();
+        if (!redirectRes.hasResult || !redirectRes.fbUser || !redirectRes.fbUser.email) {
+          return null;
+        }
+        setResumingRedirectState(true);
+        const forceFlag = Boolean(redirectRes.forceLogoutOtherDevice);
 
-      const cloudAuthTimeoutMs = isLikelyMobileDevice() ? 18000 : 12000;
-      let cloudRes = await FirestoreSyncService.loginWithGoogleIdentityOnCloud(
-        fbUser,
-        deviceId,
-        deviceLabel,
-        forceFlag,
-        cloudAuthTimeoutMs
-      );
-      if (
-        !cloudRes.handled &&
-        !FirestoreSyncService.isQuotaExhausted() &&
-        (typeof navigator === 'undefined' || navigator.onLine)
-      ) {
-        cloudRes = await FirestoreSyncService.loginWithGoogleIdentityOnCloud(
+        await StorageService.init();
+        const fbUser = redirectRes.fbUser;
+        const emailLower = fbUser.email!.trim().toLowerCase();
+        const displayName = fbUser.displayName || null;
+        const uid = fbUser.uid || null;
+        const deviceId = getDeviceId();
+        const deviceLabel = getDeviceLabel();
+
+        const cloudAuthTimeoutMs = isLikelyMobileDevice() ? 25000 : 14000;
+        const cloudAttemptStartMs = Date.now();
+        let cloudRes = await FirestoreSyncService.loginWithGoogleIdentityOnCloud(
           fbUser,
           deviceId,
           deviceLabel,
           forceFlag,
           cloudAuthTimeoutMs
         );
-      }
+        if (
+          !cloudRes.handled &&
+          Date.now() - cloudAttemptStartMs < 8000 &&
+          !FirestoreSyncService.isQuotaExhausted() &&
+          (typeof navigator === 'undefined' || navigator.onLine)
+        ) {
+          cloudRes = await FirestoreSyncService.loginWithGoogleIdentityOnCloud(
+            fbUser,
+            deviceId,
+            deviceLabel,
+            forceFlag,
+            cloudAuthTimeoutMs
+          );
+        }
       if (
         cloudRes.handled &&
         cloudRes.conflict &&
@@ -3808,13 +3857,21 @@ export const SyncService = {
           message: `Đăng nhập thành công với ${emailLower}!`
         };
       }
-    } finally {
-      finishAuthTransition();
-    }
+      } finally {
+        FirestoreSyncService.endInteractiveAuth();
+        finishAuthTransition();
+        setResumingRedirectState(false);
+        pendingRedirectResumePromise = null;
+      }
+    };
+
+    pendingRedirectResumePromise = runResume();
+    return pendingRedirectResumePromise;
   },
 
   async requestLogoutOtherDeviceWithGoogle(): Promise<{ success: boolean; message: string }> {
     authTransitionCount++;
+    FirestoreSyncService.beginInteractiveAuth();
     const deviceId = getDeviceId();
     const deviceLabel = getDeviceLabel();
 
@@ -3903,6 +3960,7 @@ export const SyncService = {
         message: 'Không thể kết nối để đăng xuất thiết bị kia. Bạn có thể nhấn trực tiếp "Đăng xuất thiết bị kia & Tiếp tục".'
       };
     } finally {
+      FirestoreSyncService.endInteractiveAuth();
       finishAuthTransition();
     }
   },

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import type { ActiveUserSession } from '../../types/inventory';
@@ -42,7 +42,10 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
   const {
     loginWithGoogle,
     requestLogoutOtherDeviceWithGoogle,
-    cloudState
+    cloudState,
+    isResumingRedirect,
+    redirectAuthNotice,
+    clearRedirectAuthNotice
   } = useAuth();
   const { t } = useLanguage();
 
@@ -53,6 +56,21 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isForcingLogout, setIsForcingLogout] = useState(false);
 
+  useEffect(() => {
+    if (!isOpen || !redirectAuthNotice) return;
+    if (redirectAuthNotice.conflict) {
+      setErrorMessage('');
+      setSuccessMessage('');
+      setConflictSession(redirectAuthNotice.activeSession || null);
+      setConflictMessage(redirectAuthNotice.message);
+    } else if (!redirectAuthNotice.success && redirectAuthNotice.message) {
+      setSuccessMessage('');
+      setConflictSession(null);
+      setConflictMessage('');
+      setErrorMessage(redirectAuthNotice.message);
+    }
+  }, [isOpen, redirectAuthNotice]);
+
   if (!isOpen) return null;
 
   const handleGoogleSignIn = async (
@@ -60,12 +78,14 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
     forceSelectAccount = true,
     reuseExistingAccount = false
   ) => {
+    if (isSubmitting || isResumingRedirect) return;
     setErrorMessage('');
     setSuccessMessage('');
     if (!forceLogoutOtherDevice) {
       setConflictSession(null);
       setConflictMessage('');
     }
+    clearRedirectAuthNotice();
     setIsSubmitting(true);
     try {
       const res = await loginWithGoogle(
@@ -95,6 +115,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
   };
 
   const handleForceLogoutAndLogin = async () => {
+    if (isBusy) return;
     setIsForcingLogout(true);
     try {
       await handleGoogleSignIn(true, false, true);
@@ -104,8 +125,10 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
   };
 
   const handleRequestLogoutOtherOnly = async () => {
+    if (isBusy) return;
     setErrorMessage('');
     setSuccessMessage('');
+    clearRedirectAuthNotice();
     setIsForcingLogout(true);
     try {
       const res = await requestLogoutOtherDeviceWithGoogle();
@@ -122,7 +145,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
   };
 
   const activeGoogleEmail = (cloudState.cloudEmail || '').trim();
-  const isBusy = isSubmitting || isForcingLogout;
+  const isBusy = isSubmitting || isForcingLogout || isResumingRedirect;
+  const isAuthWorking = (isSubmitting || isResumingRedirect) && !isForcingLogout;
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto overscroll-contain flex bg-slate-900/60 backdrop-blur-sm p-3 sm:p-4">
@@ -213,7 +237,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
                 >
                   <GoogleLogoIcon className="w-4 h-4 bg-white rounded-full p-0.5 shrink-0" />
                   <span className="truncate">
-                    {isSubmitting && !isForcingLogout ? (
+                    {isAuthWorking ? (
                       t('authenticatingLabel')
                     ) : (
                       <>
@@ -242,7 +266,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
               >
                 <GoogleLogoIcon className="w-5 h-5 shrink-0" />
                 <span>
-                  {isSubmitting && !isForcingLogout ? t('openingGoogleAuth') : t('loginWithGoogle')}
+                  {isAuthWorking ? t('openingGoogleAuth') : t('loginWithGoogle')}
                 </span>
               </button>
             )}

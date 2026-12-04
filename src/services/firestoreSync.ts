@@ -18,6 +18,8 @@ import {
   signInWithGoogleRedirectFallback,
   consumeGoogleRedirectResult,
   consumePendingGoogleRedirectLogin,
+  peekPendingGoogleRedirectLogin,
+  clearPendingGoogleRedirectLogin,
   isInIframe,
   signOutAndPurgeFirebaseAuth,
   signOut,
@@ -141,6 +143,7 @@ import {
   formatCloudPauseNotice,
   shouldPauseCloudOnFailure,
   shouldSkipAutoCloudActivity,
+  evaluateRemoteUserResolutionOutcome,
   readManualCloudPauseFlag,
   writeManualCloudPauseFlag,
   formatManualCloudPauseNotice,
@@ -259,9 +262,21 @@ let workspaceReadyPromise: Promise<boolean> | null = null;
 let workspaceReadyUid: string | null = null;
 let verifiedWorkspaceUid: string | null = null;
 let cachedWsManifest: { data: WorkspaceManifestDoc; atMs: number } | null = null;
-let interactiveAuthInFlight = false;
+let interactiveAuthDepth = 0;
 let deferredRemoteChangeDuringAuth = false;
 let activeInteractiveAuthAttemptId = 0;
+
+function isInteractiveAuthInFlight(): boolean {
+  return interactiveAuthDepth > 0;
+}
+
+function beginInteractiveAuthDepth(): void {
+  interactiveAuthDepth += 1;
+}
+
+function endInteractiveAuthDepth(): void {
+  interactiveAuthDepth = Math.max(0, interactiveAuthDepth - 1);
+}
 
 let cloudConnectionPaused = initialManualCloudPaused;
 let manualSyncPaused = initialManualCloudPaused;
@@ -2432,7 +2447,21 @@ async function ensureWorkspaceReady(
         return false;
       }
       try {
-        const wsSnap = await safeGetDoc(wsRef, wsPath, readTimeout, readRetries);
+        const existingMemberSnap = await safeGetDocFromServer(
+          memberRef,
+          memberPath,
+          readTimeout,
+          readRetries
+        );
+        if (existingMemberSnap.exists() && existingMemberSnap.data()?.status === 'active') {
+          const wsSnap = await safeGetDocFromServer(wsRef, wsPath, readTimeout, readRetries);
+          if (wsSnap.exists()) {
+            cachedWsManifest = { data: wsSnap.data() as WorkspaceManifestDoc, atMs: Date.now() };
+          }
+          verifiedWorkspaceUid = uid;
+          return true;
+        }
+        const wsSnap = await safeGetDocFromServer(wsRef, wsPath, readTimeout, readRetries);
         if (!wsSnap.exists()) {
           await createInitialBatch('member');
           verifiedWorkspaceUid = uid;
@@ -2562,7 +2591,7 @@ function attachWorkspaceRealtimeListener(): void {
           lastAppliedMaterialsDigest: lastAppliedCloudMaterialsDigest
         })
       ) {
-        if (interactiveAuthInFlight) {
+        if (isInteractiveAuthInFlight()) {
           deferredRemoteChangeDuringAuth = true;
         } else {
           deferredRemoteChangeDuringAuth = false;
@@ -2812,6 +2841,9 @@ interface PullMetaFlags {
   pullOsd?: boolean;
   osdRemoteCount?: number;
   deferAttachmentPreload?: boolean;
+  fromServer?: boolean;
+  readTimeoutMs?: number;
+  maxRetries?: number;
 }
 
 async function pullMetaFromCloud(
@@ -2829,6 +2861,7 @@ async function pullMetaFromCloud(
   const pullTombstones = flags.pullTombstones !== false;
   const pullOsd = flags.pullOsd !== false;
   const osdRemoteCount = Number(flags.osdRemoteCount) || 0;
+  const readFn = flags.fromServer ? safeGetDocFromServer : safeGetDoc;
   const cfg = getCloudFetchConfig();
 
   type MetaChunkTask = {
@@ -2895,7 +2928,7 @@ async function pullMetaFromCloud(
   const fetchedSnaps = await runWithConcurrencyLimit(
     tasks,
     cfg.concurrency,
-    (t) => safeGetDoc(t.ref, t.pathLabel),
+    (t) => readFn(t.ref, t.pathLabel, flags.readTimeoutMs, flags.maxRetries),
     getSyncAbortOptions()
   );
 
@@ -2916,9 +2949,11 @@ async function pullMetaFromCloud(
   if (pullOsd && osdRemoteCount === 0 && osdSnaps.length === 1 && osdSnaps[0]?.exists()) {
     const osd0Items = Array.isArray(osdSnaps[0].data().items) ? osdSnaps[0].data().items : [];
     if (osd0Items.length >= CLOUD_CHUNK_SIZE) {
-      const osd1Snap = await safeGetDoc(
+      const osd1Snap = await readFn(
         doc(db, 'workspaces', WORKSPACE_ID, 'metaChunks', 'osd_1'),
-        `workspaces/${WORKSPACE_ID}/metaChunks/osd_1`
+        `workspaces/${WORKSPACE_ID}/metaChunks/osd_1`,
+        flags.readTimeoutMs,
+        flags.maxRetries
       );
       osdSnaps.push(osd1Snap);
     }
@@ -3025,9 +3060,11 @@ async function pullMetaFromCloud(
         }
         const piiId = makeSafeDocId('accpii', u.id || normUserKey(u.username));
         piiTasks.push(async () => {
-          const snap = await safeGetDoc(
+          const snap = await readFn(
             doc(db, 'workspaces', WORKSPACE_ID, 'accountPrivate', piiId),
-            `workspaces/${WORKSPACE_ID}/accountPrivate/${piiId}`
+            `workspaces/${WORKSPACE_ID}/accountPrivate/${piiId}`,
+            flags.readTimeoutMs,
+            flags.maxRetries
           );
           if (snap.exists()) {
             const d = snap.data();
@@ -3055,9 +3092,11 @@ async function pullMetaFromCloud(
         }
         const piiId = makeSafeDocId('whpii', w.id || normKey(w.code));
         piiTasks.push(async () => {
-          const snap = await safeGetDoc(
+          const snap = await readFn(
             doc(db, 'workspaces', WORKSPACE_ID, 'warehousePrivate', piiId),
-            `workspaces/${WORKSPACE_ID}/warehousePrivate/${piiId}`
+            `workspaces/${WORKSPACE_ID}/warehousePrivate/${piiId}`,
+            flags.readTimeoutMs,
+            flags.maxRetries
           );
           if (snap.exists()) {
             const d = snap.data();
@@ -4202,8 +4241,8 @@ export const FirestoreSyncService = {
         errorMessage: null
       });
 
-      // Khi người dùng đang thao tác bấm nút Đăng nhập Google, nhường toàn bộ băng thông cho bước cấp phiên đăng nhập trước
-      if (interactiveAuthInFlight) {
+      // Khi người dùng đang thao tác bấm nút Đăng nhập Google hoặc đang hoàn tất redirect, nhường toàn bộ băng thông cho bước cấp phiên đăng nhập trước
+      if (isInteractiveAuthInFlight() || hasPendingGoogleRedirectFlag()) {
         return;
       }
       if (isFirestoreCircuitOpen()) {
@@ -4294,6 +4333,14 @@ export const FirestoreSyncService = {
 
   hasPendingGoogleRedirect(): boolean {
     return hasPendingGoogleRedirectFlag();
+  },
+
+  beginInteractiveAuth(): void {
+    beginInteractiveAuthDepth();
+  },
+
+  endInteractiveAuth(): void {
+    endInteractiveAuthDepth();
   },
 
   isCloudConnected(): boolean {
@@ -4545,26 +4592,50 @@ export const FirestoreSyncService = {
     if (isInIframe()) {
       return { hasResult: false };
     }
-    const cred = await consumeGoogleRedirectResult();
-    const pendingMeta = consumePendingGoogleRedirectLogin();
-    const fbUser = cred?.user || (pendingMeta && auth.currentUser ? auth.currentUser : null);
-    if (!fbUser || !fbUser.email) {
-      return { hasResult: false };
+    const pendingMeta = peekPendingGoogleRedirectLogin();
+    try {
+      const cred = await consumeGoogleRedirectResult();
+      if (!cred?.user && pendingMeta && !auth.currentUser && !currentState.authReady) {
+        const waitMs = isLikelyMobileDevice() ? 4000 : 2500;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        await Promise.race([
+          new Promise<void>((resolve) => {
+            if (currentState.authReady) {
+              resolve();
+              return;
+            }
+            authReadyWaiters.add(resolve);
+          }),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, waitMs);
+          })
+        ]).finally(() => {
+          if (timer) clearTimeout(timer);
+        });
+      }
+      const fbUser = cred?.user || (pendingMeta && auth.currentUser ? auth.currentUser : null);
+      if (!fbUser || !fbUser.email) {
+        return { hasResult: false };
+      }
+      unpauseForManualRetry();
+      emitCloudState({
+        authReady: true,
+        cloudEmail: fbUser.email,
+        cloudDisplayName: fbUser.displayName || null,
+        cloudUid: fbUser.uid,
+        errorMessage: null
+      });
+      return {
+        hasResult: true,
+        fbUser,
+        forceLogoutOtherDevice: Boolean(pendingMeta?.forceLogoutOtherDevice),
+        redirectMode: pendingMeta?.mode || 'login'
+      };
+    } finally {
+      if (pendingMeta) {
+        clearPendingGoogleRedirectLogin();
+      }
     }
-    unpauseForManualRetry();
-    emitCloudState({
-      authReady: true,
-      cloudEmail: fbUser.email,
-      cloudDisplayName: fbUser.displayName || null,
-      cloudUid: fbUser.uid,
-      errorMessage: null
-    });
-    return {
-      hasResult: true,
-      fbUser,
-      forceLogoutOtherDevice: Boolean(pendingMeta?.forceLogoutOtherDevice),
-      redirectMode: pendingMeta?.mode || 'login'
-    };
   },
 
   async authenticateGooglePopup(options?: {
@@ -4582,7 +4653,7 @@ export const FirestoreSyncService = {
     uid?: string | null;
     message: string;
   }> {
-    interactiveAuthInFlight = true;
+    beginInteractiveAuthDepth();
     const shouldForcePicker = Boolean(options?.forceSelectAccount);
     try {
       let fbUser: FirebaseUser | null = null;
@@ -4695,7 +4766,7 @@ export const FirestoreSyncService = {
       });
       return { success: false, cloudReady: false, message: msg };
     } finally {
-      interactiveAuthInFlight = false;
+      endInteractiveAuthDepth();
     }
   },
 
@@ -5082,7 +5153,7 @@ export const FirestoreSyncService = {
         errorMessage: null
       });
     }
-    if (interactiveAuthInFlight) {
+    if (isInteractiveAuthInFlight()) {
       return {
         ok: false,
         pulledChanges: false,
@@ -7132,8 +7203,8 @@ export const FirestoreSyncService = {
     }
 
     let timedOut = false;
-    const effectiveTimeoutMs = Math.max(4000, Math.min(timeoutMs, 22000));
-    const fastReadTimeoutMs = Math.min(effectiveTimeoutMs, isLikelyMobileDevice() ? 9000 : 7000);
+    const effectiveTimeoutMs = Math.max(8000, Math.min(timeoutMs, 26000));
+    const fastReadTimeoutMs = Math.min(effectiveTimeoutMs, isLikelyMobileDevice() ? 14000 : 8000);
     const attemptId = ++activeInteractiveAuthAttemptId;
 
     const executeFastCloudLogin = async (): Promise<{
@@ -7147,7 +7218,7 @@ export const FirestoreSyncService = {
       replacedSession?: ActiveUserSession;
       message: string;
     }> => {
-      interactiveAuthInFlight = true;
+      beginInteractiveAuthDepth();
       try {
         const tokenOk = await ensureValidFirebaseAuthToken(
           fbUser,
@@ -7175,28 +7246,36 @@ export const FirestoreSyncService = {
           nowMs: Date.now()
         });
 
-        // Chỉ tải accounts_* / tomb_* khi digest người dùng hoặc tombstone thực sự khác cục bộ,
-        // và giới hạn thời gian chặt nếu máy đã có sẵn bản ghi tài khoản hợp lệ để không làm trễ bước khóa phiên 1 thiết bị!
         let wsManifest: WorkspaceManifestDoc | null =
-          cachedWsManifest && Date.now() - cachedWsManifest.atMs < 10_000
+          preResolved.allowed && cachedWsManifest && Date.now() - cachedWsManifest.atMs < 10_000
             ? cachedWsManifest.data
             : null;
+        let wsManifestVerifiedFromServer = false;
+        let remoteUsersVerified = preResolved.allowed;
+
         if (!wsManifest) {
+          const manifestTimeoutMs = preResolved.allowed
+            ? Math.min(fastReadTimeoutMs, 4500)
+            : Math.min(effectiveTimeoutMs - 2000, isLikelyMobileDevice() ? 12000 : 8000);
           try {
             const wsSnap = await safeGetDocFromServer(
               doc(db, 'workspaces', WORKSPACE_ID),
               `workspaces/${WORKSPACE_ID}`,
-              Math.min(fastReadTimeoutMs, 4500),
-              0
+              Math.max(3000, manifestTimeoutMs),
+              preResolved.allowed ? 0 : 1
             );
             if (wsSnap.exists()) {
               wsManifest = wsSnap.data() as WorkspaceManifestDoc;
               cachedWsManifest = { data: wsManifest, atMs: Date.now() };
+              wsManifestVerifiedFromServer = true;
             }
-          } catch {
-            // fallback using local users while still enforcing session lock below
+          } catch (manifestErr) {
+            if (!preResolved.allowed) {
+              console.warn('Server manifest read failed for uncached user login:', manifestErr);
+            }
           }
         }
+
         if (wsManifest && !timedOut) {
           const loginFlags = computeLoginMetaPullFlags({
             remoteMetaDigest: wsManifest.metaDigest,
@@ -7204,23 +7283,39 @@ export const FirestoreSyncService = {
             tombstoneChunkCount: wsManifest.tombstoneChunkCount,
             localUsers: StorageService.getUsers(),
             localTombstones: StorageService.getTombstones(),
-            isAdmin: isCloudAdmin(fbUser)
+            isAdmin: isCloudAdmin(fbUser),
+            targetUserMatchedLocally: preResolved.allowed
           });
-          if (loginFlags.pullUsers || loginFlags.pullTombstones) {
-            const metaBudgetMs = preResolved.allowed ? 3000 : Math.min(fastReadTimeoutMs, 6500);
+          if (!loginFlags.pullUsers && !loginFlags.pullTombstones) {
+            if (!preResolved.allowed && wsManifestVerifiedFromServer) {
+              remoteUsersVerified = true;
+            }
+          } else {
+            const metaBudgetMs = preResolved.allowed
+              ? 3500
+              : Math.min(effectiveTimeoutMs - 3000, isLikelyMobileDevice() ? 16000 : 12000);
             try {
               await withAsyncTimeout(
                 pullMetaFromCloud(wsManifest, fbUser, {
                   pullUsers: loginFlags.pullUsers,
                   pullWarehouses: false,
                   pullTombstones: loginFlags.pullTombstones,
-                  pullOsd: false
+                  pullOsd: false,
+                  fromServer: !preResolved.allowed,
+                  readTimeoutMs: Math.max(3000, metaBudgetMs),
+                  maxRetries: preResolved.allowed ? 0 : 1
                 }),
-                metaBudgetMs,
-                'Tải danh sách tài khoản vượt thời gian chờ nhanh.'
+                Math.max(3000, metaBudgetMs),
+                'Tải danh sách tài khoản từ Cloud vượt thời gian chờ.'
               );
-            } catch {
-              // Tiếp tục kiểm tra danh sách cục bộ & khóa phiên đơn thiết bị
+              if (!preResolved.allowed && wsManifestVerifiedFromServer) {
+                remoteUsersVerified = true;
+              }
+            } catch (metaErr) {
+              if (!preResolved.allowed) {
+                remoteUsersVerified = false;
+                console.warn('Server user list pull failed during interactive login:', metaErr);
+              }
             }
           }
         }
@@ -7238,7 +7333,19 @@ export const FirestoreSyncService = {
           nowMs
         });
 
-        if (!resolved.allowed) {
+        const resolutionOutcome = evaluateRemoteUserResolutionOutcome({
+          resolvedAllowed: resolved.allowed,
+          metaVerifiedFromServer: remoteUsersVerified
+        });
+
+        if (resolutionOutcome === 'unverified_retry_needed') {
+          settleConnectingStateIfNeeded(
+            'Kết nối Cloud Firestore phản hồi chậm khi kiểm tra quyền tài khoản.'
+          );
+          return { handled: false, success: false, message: '' };
+        }
+
+        if (resolutionOutcome === 'unauthorized_confirmed') {
           await this.disconnectGoogleAccount().catch(() => {});
           return {
             handled: true,
@@ -7442,9 +7549,7 @@ export const FirestoreSyncService = {
         }
         return { handled: false, success: false, message: '' };
       } finally {
-        if (activeInteractiveAuthAttemptId === attemptId) {
-          interactiveAuthInFlight = false;
-        }
+        endInteractiveAuthDepth();
       }
     };
 
@@ -7458,9 +7563,6 @@ export const FirestoreSyncService = {
       }>((resolve) => {
         timeoutTimer = setTimeout(() => {
           timedOut = true;
-          if (activeInteractiveAuthAttemptId === attemptId) {
-            interactiveAuthInFlight = false;
-          }
           settleConnectingStateIfNeeded('Kết nối Cloud Firestore phản hồi chậm trên mạng di động.');
           resolve({ handled: false, success: false, message: '' });
         }, effectiveTimeoutMs);
@@ -7469,9 +7571,6 @@ export const FirestoreSyncService = {
       if (timeoutTimer) {
         clearTimeout(timeoutTimer);
         timeoutTimer = null;
-      }
-      if (activeInteractiveAuthAttemptId === attemptId) {
-        interactiveAuthInFlight = false;
       }
     });
   },
@@ -7975,7 +8074,7 @@ export const FirestoreSyncService = {
   },
 
   async pushOsdRealtimeToCloud(): Promise<boolean> {
-    if (cloudConnectionPaused || isFirestoreCircuitOpen() || interactiveAuthInFlight) return false;
+    if (cloudConnectionPaused || isFirestoreCircuitOpen() || isInteractiveAuthInFlight()) return false;
     const fbUser = auth.currentUser;
     if (!fbUser || !fbUser.emailVerified) return false;
     const ok = await ensureWorkspaceReady(fbUser);
@@ -8138,7 +8237,7 @@ export const FirestoreSyncService = {
 
       const wsPath = `workspaces/${WORKSPACE_ID}`;
       const wsRef = doc(db, 'workspaces', WORKSPACE_ID);
-      const wsSnap = await safeGetDoc(wsRef, wsPath);
+      const wsSnap = await safeGetDocFromServer(wsRef, wsPath);
       if (!wsSnap.exists()) {
         return { success: false, message: 'Workspace không tồn tại trên Cloud.' };
       }
@@ -8217,6 +8316,7 @@ export const FirestoreSyncService = {
         tombstones: true,
         warehouses: pushWhsToo
       });
+      cachedWsManifest = { data: committed, atMs: Date.now() };
 
       const prevCp = readCloudSyncCheckpoint(fbUser.uid);
       if (prevCp) {

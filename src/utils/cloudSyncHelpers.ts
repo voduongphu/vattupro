@@ -742,17 +742,19 @@ export function computeLoginMetaPullFlags(params: {
   localUsers: User[];
   localTombstones: TombstoneMap;
   isAdmin: boolean;
+  targetUserMatchedLocally?: boolean;
 }): { pullUsers: boolean; pullTombstones: boolean } {
   const remoteV2 = parseMetaDigestV2(params.remoteMetaDigest);
   const accCount = Number(params.accountChunkCount) || 0;
   const tombCount = Number(params.tombstoneChunkCount) || 0;
   const missingLocalAccounts = accCount > 0 && params.localUsers.length <= 1;
+  const missingTargetLocally = accCount > 0 && params.targetUserMatchedLocally === false;
   const adminMissingPii =
     params.isAdmin && params.localUsers.some((u) => Boolean(u.emailDigest) && !u.email);
 
   if (!remoteV2) {
     return {
-      pullUsers: accCount > 0 || missingLocalAccounts || adminMissingPii,
+      pullUsers: accCount > 0 || missingLocalAccounts || missingTargetLocally || adminMissingPii,
       pullTombstones: tombCount > 0
     };
   }
@@ -763,7 +765,7 @@ export function computeLoginMetaPullFlags(params: {
     accCount > 0 &&
     (params.localUsers.length === 0 || (params.localUsers.length <= 1 && remoteV2.u !== localU));
   return {
-    pullUsers: remoteV2.u !== localU || missingLocalUsers || adminMissingPii,
+    pullUsers: remoteV2.u !== localU || missingLocalUsers || missingTargetLocally || adminMissingPii,
     pullTombstones: remoteV2.t !== localT
   };
 }
@@ -1973,6 +1975,37 @@ export function shouldSkipAutoCloudActivity(params: {
   isManualTrigger: boolean;
 }): boolean {
   return Boolean(params.connectionPaused && !params.isManualTrigger);
+}
+
+export function shouldAllowBackgroundCloudSync(params: {
+  hasUnifiedSession: boolean;
+  connectionPaused: boolean;
+  isManualTrigger?: boolean;
+  isInteractiveAuth?: boolean;
+}): boolean {
+  if (!params.hasUnifiedSession) return false;
+  if (params.isInteractiveAuth) return false;
+  return !shouldSkipAutoCloudActivity({
+    connectionPaused: params.connectionPaused,
+    isManualTrigger: Boolean(params.isManualTrigger)
+  });
+}
+
+export type RemoteUserResolutionOutcome =
+  | 'allowed'
+  | 'unauthorized_confirmed'
+  | 'unverified_retry_needed';
+
+export function evaluateRemoteUserResolutionOutcome(params: {
+  resolvedAllowed: boolean;
+  metaVerifiedFromServer: boolean;
+}): RemoteUserResolutionOutcome {
+  if (params.resolvedAllowed) {
+    return 'allowed';
+  }
+  return params.metaVerifiedFromServer
+    ? 'unauthorized_confirmed'
+    : 'unverified_retry_needed';
 }
 
 export const MANUAL_CLOUD_PAUSE_STORAGE_KEY = 'vtp_cloud_manual_sync_paused_v1';

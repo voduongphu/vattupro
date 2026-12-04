@@ -121,7 +121,7 @@ export function markPendingGoogleRedirectLogin(
   }
 }
 
-export function consumePendingGoogleRedirectLogin(): {
+export function peekPendingGoogleRedirectLogin(): {
   forceLogoutOtherDevice: boolean;
   mode: 'login' | 'cloud_connect';
 } | null {
@@ -129,13 +129,13 @@ export function consumePendingGoogleRedirectLogin(): {
   try {
     const raw = window.sessionStorage.getItem(PENDING_REDIRECT_LOGIN_KEY);
     if (!raw) return null;
-    window.sessionStorage.removeItem(PENDING_REDIRECT_LOGIN_KEY);
     const parsed = JSON.parse(raw) as {
       at?: number;
       forceLogoutOtherDevice?: boolean;
       mode?: 'login' | 'cloud_connect';
     };
     if (!parsed?.at || Date.now() - parsed.at > 5 * 60 * 1000) {
+      window.sessionStorage.removeItem(PENDING_REDIRECT_LOGIN_KEY);
       return null;
     }
     return {
@@ -143,17 +143,37 @@ export function consumePendingGoogleRedirectLogin(): {
       mode: parsed.mode === 'cloud_connect' ? 'cloud_connect' : 'login'
     };
   } catch {
+    try {
+      window.sessionStorage.removeItem(PENDING_REDIRECT_LOGIN_KEY);
+    } catch {
+      // ignore
+    }
     return null;
   }
 }
 
-export function hasPendingGoogleRedirectFlag(): boolean {
-  if (typeof window === 'undefined') return false;
+export function clearPendingGoogleRedirectLogin(): void {
+  if (typeof window === 'undefined') return;
   try {
-    return Boolean(window.sessionStorage.getItem(PENDING_REDIRECT_LOGIN_KEY));
+    window.sessionStorage.removeItem(PENDING_REDIRECT_LOGIN_KEY);
   } catch {
-    return false;
+    // ignore
   }
+}
+
+export function consumePendingGoogleRedirectLogin(): {
+  forceLogoutOtherDevice: boolean;
+  mode: 'login' | 'cloud_connect';
+} | null {
+  const pending = peekPendingGoogleRedirectLogin();
+  if (pending) {
+    clearPendingGoogleRedirectLogin();
+  }
+  return pending;
+}
+
+export function hasPendingGoogleRedirectFlag(): boolean {
+  return Boolean(peekPendingGoogleRedirectLogin());
 }
 
 let cachedRedirectResultPromise: Promise<UserCredential | null> | null = null;
@@ -240,11 +260,8 @@ export async function signInWithGoogleRedirectFallback(
 }
 
 export async function signOutAndPurgeFirebaseAuth(): Promise<void> {
-  try {
-    window.sessionStorage?.removeItem(PENDING_REDIRECT_LOGIN_KEY);
-  } catch {
-    // ignore
-  }
+  cachedRedirectResultPromise = null;
+  clearPendingGoogleRedirectLogin();
   try {
     await signOut(auth);
   } catch {

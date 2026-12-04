@@ -54,6 +54,8 @@ import {
   formatCloudPauseNotice,
   shouldPauseCloudOnFailure,
   shouldSkipAutoCloudActivity,
+  shouldAllowBackgroundCloudSync,
+  evaluateRemoteUserResolutionOutcome,
   MANUAL_CLOUD_PAUSE_STORAGE_KEY,
   readManualCloudPauseFlag,
   writeManualCloudPauseFlag,
@@ -1815,5 +1817,87 @@ describe('cloudSyncHelpers', () => {
     const encoded = encodeMetaDigestV2(parts);
     assert.ok(encoded.length <= 128, `Expected <= 128 chars, got ${encoded.length}: ${encoded}`);
     assert.deepEqual(parseMetaDigestV2(encoded), parts);
+  });
+
+  it('prevents unauthenticated background sync and avoids false unauthorized verdicts when server user pull fails', () => {
+    assert.equal(
+      shouldAllowBackgroundCloudSync({
+        hasUnifiedSession: false,
+        connectionPaused: false,
+        isManualTrigger: false
+      }),
+      false
+    );
+    assert.equal(
+      shouldAllowBackgroundCloudSync({
+        hasUnifiedSession: false,
+        connectionPaused: false,
+        isManualTrigger: true
+      }),
+      false
+    );
+    assert.equal(
+      shouldAllowBackgroundCloudSync({
+        hasUnifiedSession: true,
+        connectionPaused: false,
+        isInteractiveAuth: true
+      }),
+      false
+    );
+    assert.equal(
+      shouldAllowBackgroundCloudSync({
+        hasUnifiedSession: true,
+        connectionPaused: false,
+        isInteractiveAuth: false
+      }),
+      true
+    );
+
+    assert.equal(
+      evaluateRemoteUserResolutionOutcome({
+        resolvedAllowed: true,
+        metaVerifiedFromServer: false
+      }),
+      'allowed'
+    );
+    assert.equal(
+      evaluateRemoteUserResolutionOutcome({
+        resolvedAllowed: false,
+        metaVerifiedFromServer: false
+      }),
+      'unverified_retry_needed'
+    );
+    assert.equal(
+      evaluateRemoteUserResolutionOutcome({
+        resolvedAllowed: false,
+        metaVerifiedFromServer: true
+      }),
+      'unauthorized_confirmed'
+    );
+
+    const flags = computeLoginMetaPullFlags({
+      remoteMetaDigest: encodeMetaDigestV2({
+        u: computeUsersDomainDigest([makeUser({ id: 'admin-1', username: 'admin', role: 'admin' })]),
+        w: '0.0.0',
+        t: '0.0.0',
+        o: '0.0.0',
+        in: '0.0.0',
+        out: '0.0.0'
+      }),
+      accountChunkCount: 1,
+      tombstoneChunkCount: 0,
+      localUsers: [makeUser({ id: 'admin-1', username: 'admin', role: 'admin' })],
+      localTombstones: {
+        inbound: {},
+        outbound: {},
+        materials: {},
+        warehouses: {},
+        users: {},
+        osd: {}
+      },
+      isAdmin: false,
+      targetUserMatchedLocally: false
+    });
+    assert.equal(flags.pullUsers, true);
   });
 });

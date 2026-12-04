@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage, LanguageSwitcher } from '../../context/LanguageContext';
 import { ModalGuard, ModalCloseButton } from '../../context/ModalContext';
@@ -67,6 +67,9 @@ export const LoginScreen: React.FC = () => {
     sessionKickNotice,
     sessionKickAlert,
     isKickModalOpen,
+    isResumingRedirect,
+    redirectAuthNotice,
+    clearRedirectAuthNotice,
     acknowledgeKickModal,
     clearSessionKickNotice
   } = useAuth();
@@ -79,11 +82,27 @@ export const LoginScreen: React.FC = () => {
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [isRequestingRemoteLogout, setIsRequestingRemoteLogout] = useState(false);
 
+  useEffect(() => {
+    if (!redirectAuthNotice) return;
+    if (redirectAuthNotice.conflict) {
+      setErrorMessage('');
+      setSuccessMessage('');
+      setConflictSession(redirectAuthNotice.activeSession || null);
+      setConflictMessage(redirectAuthNotice.message);
+    } else if (!redirectAuthNotice.success && redirectAuthNotice.message) {
+      setSuccessMessage('');
+      setConflictSession(null);
+      setConflictMessage('');
+      setErrorMessage(redirectAuthNotice.message);
+    }
+  }, [redirectAuthNotice]);
+
   const handleGoogleSignIn = async (
     forceLogoutOtherDevice = false,
     forceSelectAccount = true,
     reuseExistingAccount = false
   ) => {
+    if (isAuthenticating || isResumingRedirect) return;
     setErrorMessage('');
     setSuccessMessage('');
     if (!forceLogoutOtherDevice) {
@@ -91,6 +110,7 @@ export const LoginScreen: React.FC = () => {
       setConflictMessage('');
     }
     clearSessionKickNotice();
+    clearRedirectAuthNotice();
     setIsAuthenticating(true);
     try {
       const res = await loginWithGoogle(
@@ -116,6 +136,7 @@ export const LoginScreen: React.FC = () => {
   };
 
   const handleForceLogoutAndContinue = async () => {
+    if (isBusy) return;
     setIsRequestingRemoteLogout(true);
     try {
       await handleGoogleSignIn(true, false, true);
@@ -125,9 +146,11 @@ export const LoginScreen: React.FC = () => {
   };
 
   const handleRequestLogoutOtherOnly = async () => {
+    if (isBusy) return;
     setErrorMessage('');
     setSuccessMessage('');
     clearSessionKickNotice();
+    clearRedirectAuthNotice();
     setIsRequestingRemoteLogout(true);
     try {
       const res = await requestLogoutOtherDeviceWithGoogle();
@@ -144,7 +167,8 @@ export const LoginScreen: React.FC = () => {
   };
 
   const activeGoogleEmail = (cloudState.cloudEmail || '').trim();
-  const isBusy = isAuthenticating || isRequestingRemoteLogout;
+  const isBusy = isAuthenticating || isRequestingRemoteLogout || isResumingRedirect;
+  const isAuthWorking = (isAuthenticating || isResumingRedirect) && !isRequestingRemoteLogout;
   const isCloudNoticeVisible =
     Boolean(cloudState.quotaExceeded) ||
     (cloudState.status === 'error' && Boolean(cloudState.errorMessage));
@@ -336,7 +360,7 @@ export const LoginScreen: React.FC = () => {
                       disabled={isBusy}
                       className="w-full min-h-[52px] py-3.5 px-4 bg-white hover:bg-slate-100 text-slate-900 font-bold text-sm rounded-xl shadow-lg shadow-blue-950/40 transition active:scale-[0.99] flex items-center justify-center gap-3 disabled:opacity-70"
                     >
-                      {isAuthenticating && !isRequestingRemoteLogout ? (
+                      {isAuthWorking ? (
                         <>
                           <RefreshCw className="w-5 h-5 text-blue-600 animate-spin shrink-0" />
                           <span>{t('syncing')}</span>
@@ -368,7 +392,7 @@ export const LoginScreen: React.FC = () => {
                     disabled={isBusy}
                     className="w-full min-h-[54px] py-3.5 px-5 bg-white hover:bg-slate-100 text-slate-900 font-extrabold text-sm sm:text-base rounded-xl shadow-xl shadow-blue-950/50 transition active:scale-[0.99] flex items-center justify-center gap-3 disabled:opacity-70"
                   >
-                    {isAuthenticating && !isRequestingRemoteLogout ? (
+                    {isAuthWorking ? (
                       <>
                         <RefreshCw className="w-5 h-5 text-blue-600 animate-spin shrink-0" />
                         <span>{t('openingGoogleAuth')}</span>
