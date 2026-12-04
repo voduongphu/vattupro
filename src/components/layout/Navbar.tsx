@@ -50,6 +50,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu, onOpenQuickSea
   const [isConnectingCloud, setIsConnectingCloud] = useState(false);
   const [isForcingRemoteLogout, setIsForcingRemoteLogout] = useState(false);
   const toggleSeqRef = useRef(0);
+  const userMenuRef = useRef<HTMLDivElement | null>(null);
   const [remoteLogoutNotice, setRemoteLogoutNotice] = useState<{
     success: boolean;
     paused?: boolean;
@@ -81,6 +82,30 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu, onOpenQuickSea
     }, 9000);
     return () => clearTimeout(timer);
   }, [remoteLogoutNotice]);
+
+  useEffect(() => {
+    if (!isUserMenuOpen) return;
+
+    const handlePointerDownOutside = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (userMenuRef.current && target && !userMenuRef.current.contains(target)) {
+        setIsUserMenuOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsUserMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('pointerdown', handlePointerDownOutside, true);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDownOutside, true);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isUserMenuOpen]);
 
   const handleUnifiedSync = async () => {
     if (isConnectingCloud) return;
@@ -351,10 +376,12 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu, onOpenQuickSea
             })()}
 
             {currentUser ? (
-              <div className="relative">
+              <div ref={userMenuRef} className="relative">
                 <button
                   type="button"
-                  onClick={() => setIsUserMenuOpen(!isUserMenuOpen)}
+                  onClick={() => setIsUserMenuOpen((prev) => !prev)}
+                  aria-expanded={isUserMenuOpen}
+                  aria-haspopup="menu"
                   className="min-h-[40px] flex items-center gap-2 p-1 sm:px-3 sm:py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700/80 border border-slate-700 transition text-left"
                 >
                   <div
@@ -377,12 +404,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu, onOpenQuickSea
                 </button>
 
                 {isUserMenuOpen && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-40"
-                      onClick={() => setIsUserMenuOpen(false)}
-                    />
-                    <div className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-1.5rem)] bg-white rounded-2xl shadow-xl border border-slate-200 py-1.5 text-slate-700 text-xs z-50">
+                  <div className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-1.5rem)] bg-white rounded-2xl shadow-xl border border-slate-200 py-1.5 text-slate-700 text-xs z-50">
                       <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50">
                         <div className="font-bold text-slate-900 truncate" data-user-content="true">
                           {currentUser.fullName}
@@ -433,7 +455,6 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu, onOpenQuickSea
                         </button>
                       </div>
                     </div>
-                  </>
                 )}
               </div>
             ) : (
