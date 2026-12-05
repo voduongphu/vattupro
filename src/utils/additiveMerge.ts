@@ -14,7 +14,10 @@ import {
   resolveConcurrentOsd,
   mergeVersionVectors
 } from './versionVector.ts';
-import { generateSmartDeterministicMaterialCode } from './materialCodeAi.ts';
+import {
+  generateSequentialMaterialCode,
+  type WarehouseCodeSource
+} from './materialCodeGenerator.ts';
 
 export function createEmptyTombstones(): TombstoneMap {
   return {
@@ -1655,12 +1658,30 @@ export function collectUsedMaterialCodeKeys(sources: {
   return used;
 }
 
+export interface UniqueMaterialCodeOptions {
+  warehouse?: WarehouseCodeSource | string | null;
+  category?: string | null;
+}
+
 export function generateUniqueMaterialCode(
   usedCodes: Set<string>,
-  materialName?: string | null,
-  prefix?: string
+  _materialName?: string | null,
+  optionsOrPrefix?: string | UniqueMaterialCodeOptions
 ): string {
-  return generateSmartDeterministicMaterialCode(usedCodes, materialName, prefix);
+  if (typeof optionsOrPrefix === 'string') {
+    const cleanPrefix = optionsOrPrefix.trim();
+    const warehouseOverride =
+      cleanPrefix && normKey(cleanPrefix) !== 'VT' ? cleanPrefix : undefined;
+    return generateSequentialMaterialCode({
+      usedCodes,
+      warehouse: warehouseOverride
+    });
+  }
+  return generateSequentialMaterialCode({
+    usedCodes,
+    warehouse: optionsOrPrefix?.warehouse,
+    category: optionsOrPrefix?.category
+  });
 }
 
 export function normalizeMaterialNameLookupKey(raw: string | undefined | null): string {
@@ -1679,6 +1700,8 @@ export function createInboundMaterialCodeResolver(sources: {
   osd?: OsdReceipt[];
   extraItems?: Array<{ materialCode?: string | null; materialName?: string | null }>;
   extraCodes?: Array<string | null | undefined>;
+  warehouse?: WarehouseCodeSource | string | null;
+  defaultCategory?: string | null;
   prefix?: string;
 }) {
   const usedCodes = collectUsedMaterialCodeKeys({
@@ -1725,7 +1748,9 @@ export function createInboundMaterialCodeResolver(sources: {
 
   const resolveWithSource = (
     rawCode?: string | null,
-    rawName?: string | null
+    rawName?: string | null,
+    itemCategory?: string | null,
+    itemWarehouse?: WarehouseCodeSource | string | null
   ): MaterialCodeResolutionResult => {
     const explicit = String(rawCode || '').trim().toUpperCase();
     if (explicit) {
@@ -1751,11 +1776,12 @@ export function createInboundMaterialCodeResolver(sources: {
       }
     }
 
-    const generated = generateUniqueMaterialCode(
-      usedCodes,
-      rawName,
-      sources.prefix || 'VT'
-    );
+    const fallbackPrefix =
+      sources.prefix && normKey(sources.prefix) !== 'VT' ? sources.prefix : undefined;
+    const generated = generateUniqueMaterialCode(usedCodes, rawName, {
+      warehouse: itemWarehouse ?? sources.warehouse ?? fallbackPrefix,
+      category: itemCategory ?? sources.defaultCategory
+    });
     if (nameKey) {
       batchNameToCode.set(nameKey, generated);
     }
@@ -1763,8 +1789,12 @@ export function createInboundMaterialCodeResolver(sources: {
   };
 
   return {
-    resolve: (rawCode?: string | null, rawName?: string | null): string =>
-      resolveWithSource(rawCode, rawName).code,
+    resolve: (
+      rawCode?: string | null,
+      rawName?: string | null,
+      itemCategory?: string | null,
+      itemWarehouse?: WarehouseCodeSource | string | null
+    ): string => resolveWithSource(rawCode, rawName, itemCategory, itemWarehouse).code,
     resolveWithSource,
     usedCodes
   };

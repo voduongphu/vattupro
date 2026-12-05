@@ -1,13 +1,18 @@
 import React, { useState, useEffect, useMemo, useDeferredValue, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { MaterialItem } from '../../types/inventory';
+import { MaterialItem, Warehouse } from '../../types/inventory';
 import { StorageService } from '../../services/storage';
 import { exportToExcel, downloadMaterialTemplate } from '../../services/excelService';
 import {
   collectUsedMaterialCodeKeys,
+  getAuthorizedWarehouses,
   normKey
 } from '../../utils/additiveMerge';
-import { generateMaterialCodeWithAI } from '../../services/materialCodeAiService';
+import {
+  extractCategoryProjectPrefix,
+  extractWarehouseProjectPrefix,
+  generateSequentialMaterialCode
+} from '../../utils/materialCodeGenerator';
 import { 
   Package, 
   Plus, 
@@ -21,8 +26,7 @@ import {
   X,
   FileSpreadsheet,
   Boxes,
-  Sparkles,
-  Loader2
+  Hash
 } from 'lucide-react';
 import { ConfirmDeleteModal } from '../common/ConfirmDeleteModal';
 import { ExcelImportModal } from '../common/ExcelImportModal';
@@ -34,8 +38,9 @@ export interface MaterialCatalogProps {
 }
 
 export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSignal = null }) => {
-  const { isAdmin } = useAuth();
+  const { currentUser, isAdmin } = useAuth();
   const [materials, setMaterials] = useState<MaterialItem[]>([]);
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const deferredSearch = useDeferredValue(searchTerm);
   const [selectedCategory, setSelectedCategory] = useState('all');
@@ -74,14 +79,20 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
   const [specification, setSpecification] = useState('');
   const [minStockAlert, setMinStockAlert] = useState<number>(0);
   const [notes, setNotes] = useState('');
+  const [selectedWarehouseId, setSelectedWarehouseId] = useState('');
   const [formError, setFormError] = useState('');
-  const [isGeneratingAiCode, setIsGeneratingAiCode] = useState(false);
-  const [aiCodeReason, setAiCodeReason] = useState('');
-  const [aiCodeError, setAiCodeError] = useState('');
   const isCodeManuallyEditedRef = useRef(false);
-  const aiDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const aiAbortRef = useRef<AbortController | null>(null);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+
+  const authorizedWarehouses = useMemo(
+    () => getAuthorizedWarehouses(warehouses, currentUser),
+    [warehouses, currentUser]
+  );
+
+  const selectableWarehouses = useMemo(
+    () => (isAdmin ? warehouses : authorizedWarehouses),
+    [isAdmin, warehouses, authorizedWarehouses]
+  );
 
   const showToast = (message: string, type: 'success' | 'error' = 'success') => {
     setToast({ message, type });
@@ -91,6 +102,7 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
   const loadMaterials = () => {
     const list = StorageService.getMaterials();
     setMaterials(list);
+    setWarehouses(StorageService.getWarehouses());
   };
 
   useEffect(() => {
@@ -105,21 +117,6 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
     }
   }, [isAdmin, selectedIds.size]);
 
-  const cancelPendingAiCode = () => {
-    if (aiDebounceTimerRef.current) {
-      clearTimeout(aiDebounceTimerRef.current);
-      aiDebounceTimerRef.current = null;
-    }
-    if (aiAbortRef.current) {
-      aiAbortRef.current.abort();
-      aiAbortRef.current = null;
-    }
-  };
-
-  useEffect(() => {
-    return () => cancelPendingAiCode();
-  }, []);
-
   const collectAllUsedMaterialCodes = () =>
     collectUsedMaterialCodeKeys({
       materials,
@@ -128,94 +125,49 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
       osd: StorageService.getOsdReceipts()
     });
 
-  const requestAiMaterialCode = async (targetName: string) => {
-    const cleanName = targetName.trim();
-    if (!cleanName) {
-      setAiCodeError('Vui lòng nhập Tên vật tư trước khi dùng AI tạo mã.');
-      return null;
-    }
-
-    cancelPendingAiCode();
-    const controller = new AbortController();
-    aiAbortRef.current = controller;
-    setIsGeneratingAiCode(true);
-    setAiCodeError('');
-
-    try {
-      const usedCodes = collectAllUsedMaterialCodes();
-      const result = await generateMaterialCodeWithAI(
-        {
-          materialName: cleanName,
-          unit: unit.trim() || undefined,
-          category: category.trim() || undefined,
-          specification: specification.trim() || undefined,
-          drawingNo: drawingNo.trim() || undefined
-        },
-        usedCodes,
-        controller.signal
-      );
-
-      if (controller.signal.aborted) return null;
-      setCode(result.code);
-      setAiCodeReason(result.reason || '');
-      setAiCodeError('');
-      setFormError('');
-      return result.code;
-    } catch (err: any) {
-      if (err?.name === 'AbortError' || controller.signal.aborted) {
-        return null;
-      }
-      setAiCodeError(err?.message || 'Không thể tạo mã vật tư lúc này.');
-      return null;
-    } finally {
-      if (aiAbortRef.current === controller) {
-        aiAbortRef.current = null;
-        setIsGeneratingAiCode(false);
-      }
-    }
+  const getSelectedWarehouseForCode = (whId?: string) => {
+    const id = whId ?? selectedWarehouseId;
+    return (
+      selectableWarehouses.find((w) => w.id === id) ||
+      warehouses.find((w) => w.id === id) ||
+      selectableWarehouses[0] ||
+      warehouses[0]
+    );
   };
 
-  // Tự động phân tích AI để đề xuất mã vật tư khi người dùng nhập tên vật tư trong hộp thoại Thêm mới
+  const buildNextSequentialCode = (whId?: string, targetCategory?: string) => {
+    const usedCodes = collectAllUsedMaterialCodes();
+    const wh = getSelectedWarehouseForCode(whId);
+    return generateSequentialMaterialCode({
+      usedCodes,
+      warehouse: wh,
+      category: targetCategory ?? category
+    });
+  };
+
+  const handleGenerateMaterialCode = () => {
+    isCodeManuallyEditedRef.current = false;
+    const generated = buildNextSequentialCode();
+    setCode(generated);
+    setFormError('');
+  };
+
+  // Tự động cập nhật mã vật tư theo quy tắc [Mã kho]-[Hạng mục]-[STT 4 chữ số] khi chọn kho hoặc nhập hạng mục
   useEffect(() => {
     if (!isAddModalOpen || isCodeManuallyEditedRef.current) return;
-
-    const cleanName = name.trim();
-    if (cleanName.length < 3) {
-      if (cleanName.length === 0) {
-        cancelPendingAiCode();
-        setIsGeneratingAiCode(false);
-        setCode('');
-        setAiCodeReason('');
-        setAiCodeError('');
-      }
-      return;
-    }
-
-    if (aiDebounceTimerRef.current) {
-      clearTimeout(aiDebounceTimerRef.current);
-    }
-    aiDebounceTimerRef.current = setTimeout(() => {
-      aiDebounceTimerRef.current = null;
-      if (!isCodeManuallyEditedRef.current) {
-        void requestAiMaterialCode(cleanName);
-      }
-    }, 750);
-
-    return () => {
-      if (aiDebounceTimerRef.current) {
-        clearTimeout(aiDebounceTimerRef.current);
-        aiDebounceTimerRef.current = null;
-      }
-    };
-  }, [name, isAddModalOpen]);
+    const nextCode = buildNextSequentialCode(selectedWarehouseId, category);
+    setCode(nextCode);
+  }, [isAddModalOpen, selectedWarehouseId, category, materials.length, warehouses.length]);
 
   const openAddModal = () => {
-    cancelPendingAiCode();
     isCodeManuallyEditedRef.current = false;
-    setCode('');
+    const defaultWh = selectableWarehouses[0] || warehouses[0];
+    const defaultWhId = defaultWh?.id || '';
+    const defaultCat = 'Đường ống công nghệ P&ID';
+    setSelectedWarehouseId(defaultWhId);
     setName('');
     setUnit('Bộ');
-    setCategory('Đường ống công nghệ P&ID');
+    setCategory(defaultCat);
     setPackageNo('');
     setDrawingNo('');
     setManufacturer('');
@@ -225,9 +177,7 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
     setMinStockAlert(2);
     setNotes('');
     setFormError('');
-    setAiCodeReason('');
-    setAiCodeError('');
-    setIsGeneratingAiCode(false);
+    setCode(buildNextSequentialCode(defaultWhId, defaultCat));
     setIsAddModalOpen(true);
   };
 
@@ -248,7 +198,7 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
     setFormError('');
   };
 
-  const handleSaveAdd = async (e: React.FormEvent) => {
+  const handleSaveAdd = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
       setFormError('Tên vật tư không được để trống.');
@@ -258,19 +208,13 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
     const usedCodes = collectAllUsedMaterialCodes();
     const trimmedCode = code.trim();
     if (trimmedCode && usedCodes.has(normKey(trimmedCode))) {
-      setFormError(`Mã vật tư "${trimmedCode}" đã tồn tại. Vui lòng đặt mã khác hoặc bấm AI Tạo mã.`);
+      setFormError(`Mã vật tư "${trimmedCode}" đã tồn tại. Vui lòng đặt mã khác hoặc bấm Tạo mã.`);
       return;
     }
 
-    let finalCode = trimmedCode ? trimmedCode.toUpperCase() : '';
-    if (!finalCode) {
-      const generated = await requestAiMaterialCode(name.trim());
-      if (!generated) {
-        setFormError('Không thể tự động tạo mã vật tư bằng AI. Vui lòng kiểm tra thông báo lỗi hoặc nhập mã thủ công.');
-        return;
-      }
-      finalCode = generated;
-    }
+    const finalCode = trimmedCode
+      ? trimmedCode.toUpperCase()
+      : buildNextSequentialCode(selectedWarehouseId, category);
 
     StorageService.addMaterial({
       code: finalCode,
@@ -287,7 +231,6 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
       notes: notes.trim()
     });
 
-    cancelPendingAiCode();
     loadMaterials();
     setIsAddModalOpen(false);
     showToast(`Đã thêm vật tư "${name}" (${finalCode}) vào danh mục thành công!`);
@@ -851,9 +794,39 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
+                  <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">Kho dự án (lập mã)</label>
+                  <select
+                    value={selectedWarehouseId}
+                    onChange={(e) => setSelectedWarehouseId(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none"
+                  >
+                    {selectableWarehouses.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name} ({extractWarehouseProjectPrefix(w)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">Hạng mục</label>
+                  <input
+                    type="text"
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    placeholder="VD: DUCTING, PIPING, Kết cấu thép..."
+                    className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <label className="block text-xs font-semibold text-slate-700 uppercase">Mã vật tư</label>
-                    <span className="text-[10px] text-slate-400 font-medium">8–20 ký tự (A-Z, 0-9, "-")</span>
+                    <span className="text-[10px] text-slate-400 font-medium font-mono">
+                      {extractWarehouseProjectPrefix(getSelectedWarehouseForCode())}-{extractCategoryProjectPrefix(category)}-XXXX
+                    </span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <input
@@ -863,45 +836,20 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
                         const nextVal = e.target.value;
                         isCodeManuallyEditedRef.current = Boolean(nextVal.trim());
                         setCode(nextVal);
-                        setAiCodeReason('');
-                        setAiCodeError('');
                       }}
-                      placeholder={isGeneratingAiCode ? 'AI đang phân tích tạo mã...' : 'Tự tạo bằng AI khi nhập tên'}
+                      placeholder="VD: LP1-DUCT-0001"
                       className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none font-mono font-medium"
                     />
                     <button
                       type="button"
-                      disabled={isGeneratingAiCode || !name.trim()}
-                      onClick={() => {
-                        isCodeManuallyEditedRef.current = false;
-                        void requestAiMaterialCode(name);
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 disabled:cursor-not-allowed text-indigo-700 border border-indigo-200 rounded-xl text-xs font-semibold transition shrink-0"
-                      title="Phân tích AI để tạo mã vật tư thông minh (8–20 ký tự)"
+                      onClick={handleGenerateMaterialCode}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-xl text-xs font-semibold transition shrink-0"
+                      title="Tự động tạo mã theo quy tắc: Mã kho dự án - Hạng mục - Số thứ tự 4 chữ số"
                     >
-                      {isGeneratingAiCode ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Sparkles className="w-3.5 h-3.5" />
-                      )}
-                      <span>AI Tạo mã</span>
+                      <Hash className="w-3.5 h-3.5" />
+                      <span>Tạo mã</span>
                     </button>
                   </div>
-                  {isGeneratingAiCode && (
-                    <p className="mt-1 text-[11px] text-indigo-600 flex items-center gap-1">
-                      <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-                      <span>AI đang phân tích tên vật tư để đề xuất mã chuẩn...</span>
-                    </p>
-                  )}
-                  {!isGeneratingAiCode && aiCodeReason && (
-                    <p className="mt-1 text-[11px] text-emerald-700 flex items-center gap-1">
-                      <Sparkles className="w-3 h-3 shrink-0" />
-                      <span data-user-content="true">{aiCodeReason}</span>
-                    </p>
-                  )}
-                  {!isGeneratingAiCode && aiCodeError && (
-                    <p className="mt-1 text-[11px] text-rose-600">{aiCodeError}</p>
-                  )}
                 </div>
 
                 <div>
@@ -917,18 +865,7 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">Hạng mục</label>
-                  <input
-                    type="text"
-                    value={category}
-                    onChange={(e) => setCategory(e.target.value)}
-                    placeholder="Đường ống P&ID, Kết cấu thép, Điện..."
-                    className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none"
-                  />
-                </div>
-
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">Package No.</label>
                   <input
@@ -1013,18 +950,13 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
               <div className="pt-3 flex gap-2">
                 <button
                   type="submit"
-                  disabled={isGeneratingAiCode}
-                  className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-semibold text-sm rounded-xl transition shadow-md shadow-blue-500/20 flex items-center justify-center gap-2"
+                  className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm rounded-xl transition shadow-md shadow-blue-500/20 flex items-center justify-center gap-2"
                 >
-                  {isGeneratingAiCode && <Loader2 className="w-4 h-4 animate-spin" />}
-                  <span>{isGeneratingAiCode ? 'AI đang tạo mã vật tư...' : 'Lưu Vật Tư Mới'}</span>
+                  <span>Lưu Vật Tư Mới</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    cancelPendingAiCode();
-                    setIsAddModalOpen(false);
-                  }}
+                  onClick={() => setIsAddModalOpen(false)}
                   className="py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold rounded-xl transition"
                 >
                   Hủy

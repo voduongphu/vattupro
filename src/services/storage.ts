@@ -2184,13 +2184,19 @@ export const StorageService = {
     const salt = Math.random().toString(36).slice(2, 6);
     const touchedCodes: string[] = [];
 
+    const defaultWarehouse = this.getWarehouses()[0] || null;
     for (let i = 0; i < imported.length; i++) {
       const item = imported[i];
       const trimmedCode = (item.code || '').trim().toUpperCase();
       const trimmedName = (item.name || '').trim();
       if (!trimmedCode && !trimmedName) continue;
 
-      const code = trimmedCode || generateUniqueMaterialCode(usedCodes, trimmedName);
+      const code =
+        trimmedCode ||
+        generateUniqueMaterialCode(usedCodes, trimmedName, {
+          warehouse: defaultWarehouse,
+          category: item.category
+        });
       usedCodes.add(normKey(code));
       const existingIdx = codeIndexMap.get(code);
 

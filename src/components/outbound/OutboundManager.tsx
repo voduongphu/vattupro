@@ -42,10 +42,7 @@ import {
   getAuthorizedWarehouses,
   isWarehouseAuthorized
 } from '../../utils/additiveMerge';
-import {
-  generateMaterialCodeWithAI,
-  generateMaterialCodesBatchWithAI
-} from '../../services/materialCodeAiService';
+import { generateSequentialMaterialCode } from '../../utils/materialCodeGenerator';
 import {
   isBlankOutboundField,
   validateOutboundExcelImport,
@@ -91,8 +88,7 @@ import {
   ShieldAlert,
   ClipboardPaste,
   Clock,
-  Sparkles,
-  Loader2,
+  Hash,
   ChevronDown,
   MapPin
 } from 'lucide-react';
@@ -339,26 +335,12 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
     []
   );
 
-  // Trạng thái AI phân tích tạo mã vật tư thông minh (8-20 ký tự)
-  const [aiGeneratingRowIds, setAiGeneratingRowIds] = useState<Set<string>>(new Set());
-  const [isBatchGeneratingAiCodes, setIsBatchGeneratingAiCodes] = useState(false);
-  const aiRowTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-  const aiRowAbortsRef = useRef<Map<string, AbortController>>(new Map());
-  const aiAutoCodedRowIdsRef = useRef<Set<string>>(new Set());
-
-  const clearAllPendingAiCodeTasks = () => {
-    aiRowTimersRef.current.forEach((timer) => clearTimeout(timer));
-    aiRowTimersRef.current.clear();
-    aiRowAbortsRef.current.forEach((ctrl) => ctrl.abort());
-    aiRowAbortsRef.current.clear();
-    aiAutoCodedRowIdsRef.current.clear();
-    setAiGeneratingRowIds(new Set());
-    setIsBatchGeneratingAiCodes(false);
-  };
+  // Ghi nhớ các dòng đang sử dụng mã vật tư tạo tự động theo quy tắc Kho-Hạng mục-STT
+  const autoCodedRowIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!isCreateModalOpen) {
-      clearAllPendingAiCodeTasks();
+      autoCodedRowIdsRef.current.clear();
       closePackageDropdown();
       setIsQuickStockOpen(false);
       setPasteNotice(null);
@@ -371,7 +353,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
 
   useEffect(() => {
     return () => {
-      clearAllPendingAiCodeTasks();
+      autoCodedRowIdsRef.current.clear();
       if (pasteNoticeTimerRef.current) {
         clearTimeout(pasteNoticeTimerRef.current);
       }
@@ -1137,147 +1119,146 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
     setFormItems((prev) => prev.filter((_, i) => i !== idx));
   };
 
-  const collectAllUsedCodesForForm = (itemsSnapshot: OutboundItemDetail[], excludeRowId?: string) =>
+  const getActiveFormWarehouse = () => {
+    const availableWhList = isAdmin ? warehouses : authorizedWarehouses;
+    return (
+      availableWhList.find((w) => w.id === selectedWarehouseId) ||
+      warehouses.find((w) => w.id === selectedWarehouseId) ||
+      availableWhList[0] ||
+      warehouses[0]
+    );
+  };
+
+  const collectAllUsedCodesForForm = (
+    itemsSnapshot: OutboundItemDetail[],
+    excludeRowIds?: string | Set<string>
+  ) =>
     collectUsedMaterialCodeKeys({
       materials: StorageService.getMaterials(),
       inbounds: StorageService.getInboundReceipts(),
       outbounds: receipts,
       osd: StorageService.getOsdReceipts(),
       extraCodes: itemsSnapshot
-        .filter((it) => !excludeRowId || it.id !== excludeRowId)
+        .filter((it) => {
+          if (!excludeRowIds) return true;
+          if (typeof excludeRowIds === 'string') return it.id !== excludeRowIds;
+          return !excludeRowIds.has(it.id);
+        })
         .map((it) => it.materialCode)
     });
 
-  const cancelRowAiCodeTask = (rowId: string) => {
-    const t = aiRowTimersRef.current.get(rowId);
-    if (t) {
-      clearTimeout(t);
-      aiRowTimersRef.current.delete(rowId);
-    }
-    const ctrl = aiRowAbortsRef.current.get(rowId);
-    if (ctrl) {
-      ctrl.abort();
-      aiRowAbortsRef.current.delete(rowId);
-    }
-    setAiGeneratingRowIds((prev) => {
-      if (!prev.has(rowId)) return prev;
-      const next = new Set(prev);
-      next.delete(rowId);
-      return next;
-    });
-  };
+  // Cập nhật lại mã tự động cho các dòng mới khi người dùng đổi Kho hoặc Hạng mục trên phiếu
+  useEffect(() => {
+    if (!isCreateModalOpen || autoCodedRowIdsRef.current.size === 0) return;
+    const autoIds = autoCodedRowIdsRef.current;
+    const wh = getActiveFormWarehouse();
+    const headerCat = formCategory.trim();
 
-  const generateAiCodeForRowById = async (
+    setFormItems((prev) => {
+      const hasAnyAutoRow = prev.some((it) => autoIds.has(it.id) && it.materialName.trim().length > 0);
+      if (!hasAnyAutoRow) return prev;
+
+      const usedCodes = collectAllUsedCodesForForm(prev, autoIds);
+      const nameToCode = new Map<string, string>();
+      for (const row of prev) {
+        if (autoIds.has(row.id)) continue;
+        const nKey = row.materialName.normalize('NFC').trim().toLowerCase();
+        const cVal = row.materialCode.trim();
+        if (nKey && cVal && !nameToCode.has(nKey)) {
+          nameToCode.set(nKey, cVal);
+        }
+      }
+
+      let changed = false;
+      const next = prev.map((it) => {
+        if (!autoIds.has(it.id)) return it;
+        const cleanName = it.materialName.trim();
+        if (!cleanName) return it;
+
+        const nameKey = cleanName.normalize('NFC').toLowerCase();
+        let nextCode = nameToCode.get(nameKey);
+        if (!nextCode) {
+          const effCat = (it.category || '').trim() || headerCat;
+          nextCode = generateSequentialMaterialCode({
+            usedCodes,
+            warehouse: wh,
+            category: effCat
+          });
+          nameToCode.set(nameKey, nextCode);
+        }
+
+        if (nextCode !== it.materialCode) {
+          changed = true;
+          return { ...it, materialCode: nextCode };
+        }
+        return it;
+      });
+
+      return changed ? next : prev;
+    });
+  }, [selectedWarehouseId, formCategory, isCreateModalOpen]);
+
+  const generateCodeForRowById = (
     rowId: string,
-    options?: { forceAi?: boolean; silentError?: boolean }
+    options?: { forceNew?: boolean }
   ) => {
     const snapshot = formItemsRef.current;
     const targetRow = snapshot.find((it) => it.id === rowId);
     if (!targetRow) return;
 
     const cleanName = (targetRow.materialName || '').trim();
-    if (!cleanName) {
-      if (!options?.silentError) {
-        setFormError('Vui lòng nhập Tên vật tư ở dòng này trước khi dùng AI tạo mã.');
-      }
-      return;
-    }
+    const nameKey = cleanName ? cleanName.normalize('NFC').toLowerCase() : '';
 
-    if (!options?.forceAi) {
-      const nameLookupKey = cleanName.normalize('NFC').toLowerCase();
-      const stockMatch = stockByNameMap.get(nameLookupKey);
-      const catalogMatch = materialNameMap.get(nameLookupKey);
+    if (!options?.forceNew && nameKey) {
+      const stockMatch = stockByNameMap.get(nameKey);
+      const catalogMatch = materialNameMap.get(nameKey);
       const matchedCode = stockMatch?.materialCode || catalogMatch?.code;
       if (matchedCode) {
         setFormItems((prev) =>
+          prev.map((it) => (it.id === rowId ? { ...it, materialCode: matchedCode } : it))
+        );
+        autoCodedRowIdsRef.current.delete(rowId);
+        return;
+      }
+
+      const sameNameRow = snapshot.find(
+        (it) =>
+          it.id !== rowId &&
+          it.materialCode.trim().length > 0 &&
+          it.materialName.normalize('NFC').trim().toLowerCase() === nameKey
+      );
+      if (sameNameRow) {
+        setFormItems((prev) =>
           prev.map((it) =>
-            it.id === rowId ? { ...it, materialCode: matchedCode } : it
+            it.id === rowId ? { ...it, materialCode: sameNameRow.materialCode.trim() } : it
           )
         );
-        aiAutoCodedRowIdsRef.current.delete(rowId);
+        autoCodedRowIdsRef.current.add(rowId);
+        setFormError('');
         return;
       }
     }
 
-    cancelRowAiCodeTask(rowId);
-    const controller = new AbortController();
-    aiRowAbortsRef.current.set(rowId, controller);
-    setAiGeneratingRowIds((prev) => {
-      const next = new Set(prev);
-      next.add(rowId);
-      return next;
+    const usedCodes = collectAllUsedCodesForForm(snapshot, rowId);
+    const wh = getActiveFormWarehouse();
+    const effectiveCategory = (targetRow.category || '').trim() || formCategory.trim();
+    const generatedCode = generateSequentialMaterialCode({
+      usedCodes,
+      warehouse: wh,
+      category: effectiveCategory
     });
 
-    try {
-      const usedCodes = collectAllUsedCodesForForm(formItemsRef.current, rowId);
-      const res = await generateMaterialCodeWithAI(
-        {
-          materialName: cleanName,
-          unit: targetRow.unit?.trim() || undefined,
-          category: targetRow.category?.trim() || undefined,
-          drawingNo:
-            targetRow.drawingNo && targetRow.drawingNo !== 'N/A'
-              ? targetRow.drawingNo.trim()
-              : undefined
-        },
-        usedCodes,
-        controller.signal
-      );
-
-      if (controller.signal.aborted) return;
-
-      setFormItems((prev) =>
-        prev.map((it) => {
-          if (it.id !== rowId) return it;
-          if ((it.materialName || '').trim() !== cleanName) return it;
-          if (!options?.forceAi && it.materialCode.trim() && !aiAutoCodedRowIdsRef.current.has(rowId)) {
-            return it;
-          }
-          return { ...it, materialCode: res.code };
-        })
-      );
-      aiAutoCodedRowIdsRef.current.add(rowId);
-      setFormError('');
-    } catch (err: any) {
-      if (err?.name === 'AbortError' || controller.signal.aborted) return;
-      if (!options?.silentError) {
-        setFormError(err?.message || 'Không thể tạo mã vật tư lúc này.');
-      }
-    } finally {
-      if (aiRowAbortsRef.current.get(rowId) === controller) {
-        aiRowAbortsRef.current.delete(rowId);
-      }
-      setAiGeneratingRowIds((prev) => {
-        if (!prev.has(rowId)) return prev;
-        const next = new Set(prev);
-        next.delete(rowId);
-        return next;
-      });
-    }
+    setFormItems((prev) =>
+      prev.map((it) => (it.id === rowId ? { ...it, materialCode: generatedCode } : it))
+    );
+    autoCodedRowIdsRef.current.add(rowId);
+    setFormError('');
   };
 
-  const scheduleRowAiMaterialCode = (rowId: string, nextName: string) => {
-    const prevTimer = aiRowTimersRef.current.get(rowId);
-    if (prevTimer) {
-      clearTimeout(prevTimer);
-      aiRowTimersRef.current.delete(rowId);
-    }
-    const cleanName = nextName.trim();
-    if (cleanName.length < 3) {
-      cancelRowAiCodeTask(rowId);
-      return;
-    }
-    const timer = setTimeout(() => {
-      aiRowTimersRef.current.delete(rowId);
-      void generateAiCodeForRowById(rowId, { forceAi: false, silentError: false });
-    }, 800);
-    aiRowTimersRef.current.set(rowId, timer);
-  };
-
-  const generateAiCodesForBlankRows = async (
+  const generateCodesForBlankRows = (
     itemsSnapshot?: OutboundItemDetail[],
     options?: { silentIfNone?: boolean }
-  ): Promise<Map<string, string> | null> => {
+  ): Map<string, string> => {
     const sourceItems = itemsSnapshot || formItemsRef.current;
     const targets = sourceItems.filter(
       (it) => !it.materialCode.trim() && it.materialName.trim().length > 0
@@ -1289,64 +1270,50 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
       return new Map();
     }
 
-    const resolvedById = new Map<string, string>();
-    const aiNeeded: OutboundItemDetail[] = [];
-
-    for (const row of targets) {
-      const nameLookupKey = row.materialName.normalize('NFC').trim().toLowerCase();
-      const stockMatch = stockByNameMap.get(nameLookupKey);
-      const catMatch = materialNameMap.get(nameLookupKey);
-      const existingCode = stockMatch?.materialCode || catMatch?.code;
-      if (existingCode) {
-        resolvedById.set(row.id, existingCode);
-      } else {
-        aiNeeded.push(row);
+    const wh = getActiveFormWarehouse();
+    const headerCat = formCategory.trim();
+    const usedCodes = collectAllUsedCodesForForm(sourceItems);
+    const sameNameCodes = new Map<string, string>();
+    for (const row of sourceItems) {
+      const nKey = row.materialName.normalize('NFC').trim().toLowerCase();
+      const cVal = row.materialCode.trim();
+      if (nKey && cVal && !sameNameCodes.has(nKey)) {
+        sameNameCodes.set(nKey, cVal);
       }
     }
 
-    let usedAiCount = 0;
+    const resolvedById = new Map<string, string>();
+    let newlyGeneratedCount = 0;
 
-    if (aiNeeded.length > 0) {
-      setIsBatchGeneratingAiCodes(true);
-      setAiGeneratingRowIds((prev) => {
-        const next = new Set(prev);
-        aiNeeded.forEach((r) => next.add(r.id));
-        return next;
-      });
-
-      try {
-        const usedCodes = collectAllUsedCodesForForm(sourceItems);
-        resolvedById.forEach((codeVal) => usedCodes.add(normKey(codeVal)));
-
-        const aiResults = await generateMaterialCodesBatchWithAI(
-          aiNeeded.map((r) => ({
-            materialName: r.materialName.trim(),
-            unit: r.unit?.trim() || undefined,
-            category: r.category?.trim() || undefined,
-            drawingNo: r.drawingNo && r.drawingNo !== 'N/A' ? r.drawingNo.trim() : undefined
-          })),
-          usedCodes
-        );
-
-        for (const res of aiResults) {
-          const row = aiNeeded[res.index];
-          if (row && res.code) {
-            resolvedById.set(row.id, res.code);
-            aiAutoCodedRowIdsRef.current.add(row.id);
-            if (res.source === 'ai') usedAiCount++;
-          }
-        }
-      } catch (err: any) {
-        setFormError(err?.message || 'Không thể phân tích tạo mã vật tư.');
-        return null;
-      } finally {
-        setIsBatchGeneratingAiCodes(false);
-        setAiGeneratingRowIds((prev) => {
-          const next = new Set(prev);
-          aiNeeded.forEach((r) => next.delete(r.id));
-          return next;
-        });
+    for (const row of targets) {
+      const nameKey = row.materialName.normalize('NFC').trim().toLowerCase();
+      const stockMatch = stockByNameMap.get(nameKey);
+      const catMatch = materialNameMap.get(nameKey);
+      const existingCode = stockMatch?.materialCode || catMatch?.code;
+      if (existingCode) {
+        resolvedById.set(row.id, existingCode);
+        usedCodes.add(normKey(existingCode));
+        continue;
       }
+
+      const existingSameName = sameNameCodes.get(nameKey);
+      if (existingSameName) {
+        resolvedById.set(row.id, existingSameName);
+        autoCodedRowIdsRef.current.add(row.id);
+        newlyGeneratedCount++;
+        continue;
+      }
+
+      const effCat = (row.category || '').trim() || headerCat;
+      const generated = generateSequentialMaterialCode({
+        usedCodes,
+        warehouse: wh,
+        category: effCat
+      });
+      resolvedById.set(row.id, generated);
+      sameNameCodes.set(nameKey, generated);
+      autoCodedRowIdsRef.current.add(row.id);
+      newlyGeneratedCount++;
     }
 
     if (resolvedById.size > 0) {
@@ -1358,11 +1325,9 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
         })
       );
       setFormError('');
-      if (aiNeeded.length > 0) {
+      if (newlyGeneratedCount > 0 && !options?.silentIfNone) {
         showPasteNotice(
-          usedAiCount > 0
-            ? `AI đã phân tích & tạo mã thông minh (8–20 ký tự) cho ${aiNeeded.length.toLocaleString('vi-VN')} dòng vật tư.`
-            : `Đã tự động tạo mã vật tư (8–20 ký tự) cho ${aiNeeded.length.toLocaleString('vi-VN')} dòng vật tư.`
+          `Đã tự động tạo mã vật tư (Kho-Hạng mục-STT) cho ${newlyGeneratedCount.toLocaleString('vi-VN')} dòng vật tư.`
         );
       }
     }
@@ -1373,13 +1338,10 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
   const handleAutoGenerateRowMaterialCode = (rowIdx: number) => {
     const row = formItemsRef.current[rowIdx];
     if (!row) return;
-    void generateAiCodeForRowById(row.id, { forceAi: true, silentError: false });
+    generateCodeForRowById(row.id, { forceNew: true });
   };
 
   const updateItemRow = (idx: number, field: keyof OutboundItemDetail, val: any) => {
-    let rowIdForAi: string | null = null;
-    let nameForAi = '';
-
     setFormItems((prev) => {
       const copy = [...prev];
       const prevRow = prev[idx];
@@ -1389,9 +1351,8 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
       if (field === 'materialCode') {
         const nextCode = String(val || '').trim();
         if (nextCode) {
-          aiAutoCodedRowIdsRef.current.delete(prevRow.id);
+          autoCodedRowIdsRef.current.delete(prevRow.id);
         }
-        cancelRowAiCodeTask(prevRow.id);
         const found = materialMap.get(nextCode.toLowerCase());
         const stockHit = stockByCodeMap.get(nextCode.toLowerCase());
         const pkgMatches = nextCode
@@ -1439,12 +1400,12 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
         const nextName = String(val || '');
         const cleanName = nextName.trim();
         const canAutoFillCode =
-          !prevRow.materialCode.trim() || aiAutoCodedRowIdsRef.current.has(prevRow.id);
+          !prevRow.materialCode.trim() || autoCodedRowIdsRef.current.has(prevRow.id);
 
         if (canAutoFillCode) {
-          const nameKey = cleanName.normalize('NFC').toLowerCase();
-          const stockByName = cleanName ? stockByNameMap.get(nameKey) : undefined;
-          const catByName = cleanName ? materialNameMap.get(nameKey) : undefined;
+          const nameKey = cleanName ? cleanName.normalize('NFC').toLowerCase() : '';
+          const stockByName = nameKey ? stockByNameMap.get(nameKey) : undefined;
+          const catByName = nameKey ? materialNameMap.get(nameKey) : undefined;
 
           if (stockByName) {
             copy[idx].materialCode = stockByName.materialCode;
@@ -1465,8 +1426,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
             } else if ((!copy[idx].drawingNo || copy[idx].drawingNo === 'N/A') && stockByName.drawingNo) {
               copy[idx].drawingNo = stockByName.drawingNo;
             }
-            aiAutoCodedRowIdsRef.current.delete(prevRow.id);
-            cancelRowAiCodeTask(prevRow.id);
+            autoCodedRowIdsRef.current.delete(prevRow.id);
           } else if (catByName) {
             copy[idx].materialCode = catByName.code;
             if (!copy[idx].unit.trim() && catByName.unit) copy[idx].unit = catByName.unit;
@@ -1496,15 +1456,33 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                 copy[idx].drawingNo = catByName.drawingNo;
               }
             }
-            aiAutoCodedRowIdsRef.current.delete(prevRow.id);
-            cancelRowAiCodeTask(prevRow.id);
-          } else {
-            if (!cleanName && aiAutoCodedRowIdsRef.current.has(prevRow.id)) {
+            autoCodedRowIdsRef.current.delete(prevRow.id);
+          } else if (!cleanName) {
+            if (autoCodedRowIdsRef.current.has(prevRow.id)) {
               copy[idx].materialCode = '';
-              aiAutoCodedRowIdsRef.current.delete(prevRow.id);
+              autoCodedRowIdsRef.current.delete(prevRow.id);
             }
-            rowIdForAi = prevRow.id;
-            nameForAi = nextName;
+          } else {
+            const sameNameRow = copy.find(
+              (other, otherIdx) =>
+                otherIdx !== idx &&
+                other.materialCode.trim().length > 0 &&
+                other.materialName.normalize('NFC').trim().toLowerCase() === nameKey
+            );
+            if (sameNameRow) {
+              copy[idx].materialCode = sameNameRow.materialCode.trim();
+              autoCodedRowIdsRef.current.add(prevRow.id);
+            } else if (!prevRow.materialCode.trim()) {
+              const usedCodes = collectAllUsedCodesForForm(copy, prevRow.id);
+              const wh = getActiveFormWarehouse();
+              const effCat = (copy[idx].category || '').trim() || formCategory.trim();
+              copy[idx].materialCode = generateSequentialMaterialCode({
+                usedCodes,
+                warehouse: wh,
+                category: effCat
+              });
+              autoCodedRowIdsRef.current.add(prevRow.id);
+            }
           }
         }
       }
@@ -1528,17 +1506,12 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
 
       return copy;
     });
-
-    if (rowIdForAi) {
-      scheduleRowAiMaterialCode(rowIdForAi, nameForAi);
-    }
   };
 
   const handleSelectSuggestedPackage = (rowIdx: number, suggestion: PackageSuggestionItem) => {
     const targetRow = formItemsRef.current[rowIdx];
     if (targetRow && suggestion.stock.materialCode) {
-      aiAutoCodedRowIdsRef.current.delete(targetRow.id);
-      cancelRowAiCodeTask(targetRow.id);
+      autoCodedRowIdsRef.current.delete(targetRow.id);
     }
 
     setFormItems((prev) => {
@@ -1619,21 +1592,19 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
     if (result.matchedCatalogCount > 0) {
       details.push(`khớp ${result.matchedCatalogCount.toLocaleString('vi-VN')} vật tư từ Danh mục`);
     }
-    const suffix = details.length > 0 ? ` (${details.join(' · ')})` : '';
     const blankCodePastedCount = result.items.filter(
       (it) => !it.materialCode.trim() && it.materialName.trim().length > 0
     ).length;
 
     if (blankCodePastedCount > 0) {
-      showPasteNotice(
-        `Đã dán ${result.pastedRowCount.toLocaleString('vi-VN')} dòng từ Excel${suffix}. AI đang phân tích tạo mã thông minh cho ${blankCodePastedCount.toLocaleString('vi-VN')} vật tư mới...`
-      );
-      void generateAiCodesForBlankRows(result.items, { silentIfNone: true });
-    } else {
-      showPasteNotice(
-        `Đã dán ${result.pastedRowCount.toLocaleString('vi-VN')} dòng từ Excel${suffix}.`
-      );
+      generateCodesForBlankRows(result.items, { silentIfNone: true });
+      details.push(`tự tạo mã cho ${blankCodePastedCount.toLocaleString('vi-VN')} vật tư mới`);
     }
+
+    const suffix = details.length > 0 ? ` (${details.join(' · ')})` : '';
+    showPasteNotice(
+      `Đã dán ${result.pastedRowCount.toLocaleString('vi-VN')} dòng từ Excel${suffix}.`
+    );
     return true;
   };
 
@@ -2008,10 +1979,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
       (it) => !it.materialCode.trim() && it.materialName.trim().length > 0
     );
     if (hasBlankCodes) {
-      const resolvedMap = await generateAiCodesForBlankRows(workingFormItems, { silentIfNone: true });
-      if (!resolvedMap) {
-        return;
-      }
+      const resolvedMap = generateCodesForBlankRows(workingFormItems, { silentIfNone: true });
       workingFormItems = workingFormItems.map((it) => {
         const gen = resolvedMap.get(it.id);
         return gen && !it.materialCode.trim() ? { ...it, materialCode: gen } : it;
@@ -2025,6 +1993,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
       osd: StorageService.getOsdReceipts(),
       extraCodes: workingFormItems.map((it) => it.materialCode)
     });
+    const headerCat = formCategory.trim();
     const normalizedItems: OutboundItemDetail[] = workingFormItems.map((it) => {
       const batch = (it.batchCode || '').trim();
       const pkg = (it.packageNo || '').trim();
@@ -2035,7 +2004,10 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
         ...it,
         materialCode: rawMatCode
           ? rawMatCode
-          : generateUniqueMaterialCode(usedMaterialCodes, it.materialName),
+          : generateUniqueMaterialCode(usedMaterialCodes, it.materialName, {
+              warehouse: wh,
+              category: (it.category || '').trim() || headerCat
+            }),
         materialName: it.materialName.trim(),
         unit: it.unit.trim() || 'Ống',
         batchCode: batch,
@@ -3390,20 +3362,13 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                     {formItems.some((it) => !it.materialCode.trim() && it.materialName.trim().length > 0) && (
                       <button
                         type="button"
-                        disabled={isBatchGeneratingAiCodes}
-                        onClick={() => void generateAiCodesForBlankRows()}
-                        className="flex items-center gap-1.5 px-3 py-2 sm:py-1.5 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 disabled:opacity-60 rounded-lg text-xs font-semibold border border-indigo-200 transition min-h-[38px]"
-                        title="Dùng AI phân tích tên vật tư để tự động tạo mã (8–20 ký tự) cho các dòng đang trống mã"
+                        onClick={() => generateCodesForBlankRows()}
+                        className="flex items-center gap-1.5 px-3 py-2 sm:py-1.5 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-lg text-xs font-semibold border border-blue-200 transition min-h-[38px]"
+                        title="Tự động tạo mã theo quy tắc Mã kho - Hạng mục - STT (4 chữ số) cho các dòng đang trống mã"
                       >
-                        {isBatchGeneratingAiCodes ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Sparkles className="w-3.5 h-3.5" />
-                        )}
+                        <Hash className="w-3.5 h-3.5" />
                         <span>
-                          {isBatchGeneratingAiCodes
-                            ? 'AI đang tạo mã...'
-                            : `AI Tạo Mã (${formItems.filter((it) => !it.materialCode.trim() && it.materialName.trim().length > 0).length})`}
+                          {`Tạo Mã (${formItems.filter((it) => !it.materialCode.trim() && it.materialName.trim().length > 0).length})`}
                         </span>
                       </button>
                     )}
@@ -3666,25 +3631,16 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                                     updateItemRow(realIdx, 'materialCode', e.target.value)
                                   }
                                   onPaste={(e) => handleItemCellPaste(e, realIdx, 'materialCode')}
-                                  placeholder={
-                                    aiGeneratingRowIds.has(item.id)
-                                      ? 'AI đang tạo mã...'
-                                      : 'AI tự tạo khi nhập tên'
-                                  }
+                                  placeholder="Tự tạo theo Kho-Hạng mục"
                                   className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-mono outline-none text-xs"
                                 />
                                 <button
                                   type="button"
-                                  disabled={aiGeneratingRowIds.has(item.id) || !item.materialName.trim()}
                                   onClick={() => handleAutoGenerateRowMaterialCode(realIdx)}
-                                  className="p-1.5 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-45 disabled:cursor-not-allowed text-indigo-700 border border-indigo-200 rounded transition shrink-0"
-                                  title="Phân tích AI tạo mã vật tư thông minh (8–20 ký tự, không bắt buộc VT)"
+                                  className="p-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded transition shrink-0"
+                                  title="Tạo mã vật tư theo quy tắc: Mã kho - Hạng mục - STT (4 chữ số)"
                                 >
-                                  {aiGeneratingRowIds.has(item.id) ? (
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  ) : (
-                                    <Sparkles className="w-3.5 h-3.5" />
-                                  )}
+                                  <Hash className="w-3.5 h-3.5" />
                                 </button>
                               </div>
                             </td>
@@ -3970,20 +3926,16 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                 <button
                   ref={voucherSubmitBtnRef}
                   type="submit"
-                  disabled={isBatchGeneratingAiCodes}
-                  className={`flex-1 py-2.5 text-white font-semibold text-sm rounded-xl transition shadow-md disabled:opacity-60 flex items-center justify-center gap-2 ${
+                  className={`flex-1 py-2.5 text-white font-semibold text-sm rounded-xl transition shadow-md flex items-center justify-center gap-2 ${
                     editingReceipt
                       ? 'bg-amber-600 hover:bg-amber-700 shadow-amber-600/20'
                       : 'bg-blue-600 hover:bg-blue-700 shadow-blue-500/20'
                   }`}
                 >
-                  {isBatchGeneratingAiCodes && <Loader2 className="w-4 h-4 animate-spin" />}
                   <span>
-                    {isBatchGeneratingAiCodes
-                      ? 'AI đang tạo mã vật tư...'
-                      : editingReceipt
-                        ? 'Lưu Cập Nhật Phiếu Xuất Kho'
-                        : 'Lưu Phiếu Xuất Kho'}
+                    {editingReceipt
+                      ? 'Lưu Cập Nhật Phiếu Xuất Kho'
+                      : 'Lưu Phiếu Xuất Kho'}
                   </span>
                 </button>
                 <button
