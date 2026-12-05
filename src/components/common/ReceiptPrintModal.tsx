@@ -21,7 +21,10 @@ import {
   formatMoneyWordsByLanguage,
   numberToVietnameseMoneyWords
 } from '../../utils/vietnameseMoneyWords';
-import { syncPrintPageMarginStyle } from '../../utils/printPageHeaders';
+import {
+  setActivePrintFormHeader,
+  syncPrintPageMarginStyle
+} from '../../utils/printPageHeaders';
 
 interface ReceiptPrintModalProps {
   isOpen: boolean;
@@ -223,6 +226,25 @@ export const ReceiptPrintModal: React.FC<ReceiptPrintModalProps> = ({
     }
     return { totalQty: 0, totalWeight: 0, totalAmount: 0 };
   }, [inbound, outbound]);
+
+  // Giữ mã số biểu mẫu (QN-OPR-PR11-FM05.01 / FM06 & NHL) làm header lặp lại trên các trang tiếp theo khi in A4
+  useEffect(() => {
+    if (!isOpen || (!inbound && !outbound)) {
+      setActivePrintFormHeader(null);
+      return;
+    }
+    const activeFormCode = inbound ? 'QN-OPR-PR11-FM05.01' : 'QN-OPR-PR11-FM06';
+    setActivePrintFormHeader({
+      lines: [activeFormCode, 'NHL: 02/08/2024'],
+      pageSize: 'A4 portrait',
+      horizontalMargin: '12mm',
+      firstPageTopMargin: '10mm',
+      continuationTopMargin: '21mm'
+    });
+    return () => {
+      setActivePrintFormHeader(null);
+    };
+  }, [isOpen, inbound, outbound]);
 
   if (!isOpen || (!inbound && !outbound)) return null;
 

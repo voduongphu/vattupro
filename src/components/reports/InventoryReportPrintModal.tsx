@@ -19,7 +19,10 @@ import {
   formatFm09Qty
 } from '../../utils/inventoryReportFm09';
 import { exportInventoryReportFm09Pdf } from '../../services/inventoryReportPdfService';
-import { syncPrintPageMarginStyle } from '../../utils/printPageHeaders';
+import {
+  setActivePrintFormHeader,
+  syncPrintPageMarginStyle
+} from '../../utils/printPageHeaders';
 
 interface InventoryReportPrintModalProps {
   isOpen: boolean;
@@ -105,6 +108,24 @@ export const InventoryReportPrintModal: React.FC<InventoryReportPrintModalProps>
     return Array.from({ length: Math.max(0, padded) }, (_, i) => i);
   }, [report.rows.length, extraBlankRows]);
 
+  // Giữ mã số biểu mẫu QN-OPR-PR11-FM09 & NHL làm header lặp lại trên các trang tiếp theo khi in A4 ngang
+  useEffect(() => {
+    if (!isOpen) {
+      setActivePrintFormHeader(null);
+      return;
+    }
+    setActivePrintFormHeader({
+      lines: [FM09_FORM_CODE, FM09_EFFECTIVE_DATE],
+      pageSize: 'A4 landscape',
+      horizontalMargin: '10mm',
+      firstPageTopMargin: '10mm',
+      continuationTopMargin: '21mm'
+    });
+    return () => {
+      setActivePrintFormHeader(null);
+    };
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const trimmedDept = departmentName.trim();
@@ -146,14 +167,6 @@ export const InventoryReportPrintModal: React.FC<InventoryReportPrintModalProps>
 
   const modalContent = (
     <div className="vtp-print-portal vtp-print-landscape fixed inset-0 z-50 flex items-center justify-center bg-slate-900/65 backdrop-blur-sm p-2 sm:p-4 overflow-y-auto overscroll-contain">
-      {/* Ensure browser Print dialog defaults strictly to A4 Landscape while this modal is open */}
-      <style media="print">{`
-        @page {
-          size: A4 landscape;
-          margin: 10mm 10mm;
-        }
-      `}</style>
-
       <ModalGuard
         title={`Xem Trước & Xuất PDF Báo Cáo Nhập Xuất Tồn (${FM09_FORM_CODE})`}
         onClose={onClose}

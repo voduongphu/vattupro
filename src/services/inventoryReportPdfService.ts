@@ -338,13 +338,15 @@ export async function exportInventoryReportFm09Pdf(
 
       cursorY = titleY + 68;
     } else {
-      // Compact continuation header on page 2+
+      // Compact continuation header on page 2+ matching page 1 top-right form control block
       ctx.font = `400 20px ${SERIF_FONT}`;
       ctx.textAlign = 'left';
-      ctx.fillText(`BÁO CÁO NHẬP XUẤT TỒN (${dateRangeLine})`, MARGIN_X, MARGIN_TOP + 14);
+      ctx.fillText(`BÁO CÁO NHẬP XUẤT TỒN (${dateRangeLine})`, MARGIN_X, MARGIN_TOP + 28);
+      ctx.font = `400 22px ${SERIF_FONT}`;
       ctx.textAlign = 'right';
-      ctx.fillText(`${FM09_FORM_CODE} · ${FM09_EFFECTIVE_DATE}`, MARGIN_X + CONTENT_W, MARGIN_TOP + 14);
-      cursorY = MARGIN_TOP + 34;
+      ctx.fillText(FM09_FORM_CODE, MARGIN_X + CONTENT_W, MARGIN_TOP + 16);
+      ctx.fillText(FM09_EFFECTIVE_DATE, MARGIN_X + CONTENT_W, MARGIN_TOP + 44);
+      cursorY = MARGIN_TOP + 62;
     }
 
     const pageObj: PageCanvas = { canvas, ctx };

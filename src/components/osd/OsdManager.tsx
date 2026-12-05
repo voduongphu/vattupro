@@ -21,7 +21,10 @@ import {
 } from '../../utils/additiveMerge';
 import { PaginationBar } from '../common/PaginationBar';
 import { ModalGuard, ModalCloseButton } from '../../context/ModalContext';
-import { syncPrintPageMarginStyle } from '../../utils/printPageHeaders';
+import {
+  setActivePrintFormHeader,
+  syncPrintPageMarginStyle
+} from '../../utils/printPageHeaders';
 import {
   FileWarning,
   Plus,
@@ -93,6 +96,24 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const [loadingPdfId, setLoadingPdfId] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
+
+  // Giữ mã biên bản OSD làm header lặp lại trên các trang tiếp theo khi in A4
+  useEffect(() => {
+    if (!viewingOsd) {
+      setActivePrintFormHeader(null);
+      return;
+    }
+    setActivePrintFormHeader({
+      lines: [`OSD REPORT: ${viewingOsd.osdCode}`, `Ngày lập: ${viewingOsd.osdDate}`],
+      pageSize: 'A4 portrait',
+      horizontalMargin: '12mm',
+      firstPageTopMargin: '10mm',
+      continuationTopMargin: '21mm'
+    });
+    return () => {
+      setActivePrintFormHeader(null);
+    };
+  }, [viewingOsd]);
 
   const handleOpenPdf = async (pdf?: OsdPdfAttachment, osdId?: string) => {
     if (!pdf) return;
