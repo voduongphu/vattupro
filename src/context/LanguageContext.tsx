@@ -4,6 +4,7 @@ import {
   COMPREHENSIVE_UI_PHRASES_EN,
   SYSTEM_UI_PATTERN_RULES_EN
 } from './translationsDict';
+import { syncPrintPageMarginStyle } from '../utils/printPageHeaders';
 
 export type AppLanguage = 'vi' | 'en';
 
@@ -853,11 +854,21 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return fallback || keyOrPhrase;
   };
 
-  // Keep <html lang> and document.title in sync with active language
+  // Keep <html lang>, document.title, and A4 print margin headers in sync with active language
   useEffect(() => {
     if (typeof document === 'undefined') return;
+    const activeTitle = TRANSLATIONS[language].documentTitle;
     document.documentElement.lang = language;
-    document.title = TRANSLATIONS[language].documentTitle;
+    document.title = activeTitle;
+    syncPrintPageMarginStyle(activeTitle);
+
+    const handleBeforePrint = () => {
+      syncPrintPageMarginStyle(document.title || activeTitle);
+    };
+    window.addEventListener('beforeprint', handleBeforePrint);
+    return () => {
+      window.removeEventListener('beforeprint', handleBeforePrint);
+    };
   }, [language]);
 
   // Safe TreeWalker DOM text-node & attribute translator for system UI across tabs.

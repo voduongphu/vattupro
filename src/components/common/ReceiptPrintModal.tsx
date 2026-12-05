@@ -21,6 +21,7 @@ import {
   formatMoneyWordsByLanguage,
   numberToVietnameseMoneyWords
 } from '../../utils/vietnameseMoneyWords';
+import { syncPrintPageMarginStyle } from '../../utils/printPageHeaders';
 
 interface ReceiptPrintModalProps {
   isOpen: boolean;
@@ -239,6 +240,7 @@ export const ReceiptPrintModal: React.FC<ReceiptPrintModalProps> = ({
   const strippedDept = trimmedDept.replace(/^(BỘ PHẬN:|DEPARTMENT:)\s*/i, '');
 
   const handlePrint = () => {
+    syncPrintPageMarginStyle(document.title);
     window.print();
   };
 

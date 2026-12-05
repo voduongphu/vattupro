@@ -19,6 +19,7 @@ import {
   formatFm09Qty
 } from '../../utils/inventoryReportFm09';
 import { exportInventoryReportFm09Pdf } from '../../services/inventoryReportPdfService';
+import { syncPrintPageMarginStyle } from '../../utils/printPageHeaders';
 
 interface InventoryReportPrintModalProps {
   isOpen: boolean;
@@ -139,6 +140,7 @@ export const InventoryReportPrintModal: React.FC<InventoryReportPrintModalProps>
   };
 
   const handlePrintA4 = () => {
+    syncPrintPageMarginStyle(document.title);
     window.print();
   };
 

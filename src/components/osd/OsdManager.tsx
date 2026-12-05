@@ -21,6 +21,7 @@ import {
 } from '../../utils/additiveMerge';
 import { PaginationBar } from '../common/PaginationBar';
 import { ModalGuard, ModalCloseButton } from '../../context/ModalContext';
+import { syncPrintPageMarginStyle } from '../../utils/printPageHeaders';
 import {
   FileWarning,
   Plus,
@@ -1874,7 +1875,10 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
-                  onClick={() => window.print()}
+                  onClick={() => {
+                    syncPrintPageMarginStyle(document.title);
+                    window.print();
+                  }}
                   className="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg text-xs font-semibold flex items-center gap-1 transition"
                 >
                   <Printer className="w-3.5 h-3.5" />
