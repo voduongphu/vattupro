@@ -107,6 +107,7 @@ export interface InboundReceipt {
   delivererName: string; // Đơn vị giao hàng / Người giao hàng
   receiverName: string; // Người nhận / Thủ kho / NV QLVT
   driverVehicleNo?: string; // Biển số xe / Tàu
+  category?: string; // Hạng mục
   notes?: string; // Nội dung nhập kho
   
   items: InboundItemDetail[];
@@ -166,6 +167,7 @@ export interface OutboundReceipt {
   recipientDepartment: string; // Đơn vị/Tổ/Nhóm nhận (vd: Tổ thi công)
   recipientName: string; // Người nhận (vd: Nguyễn Văn Long)
   issuerName: string; // Người lập phiếu / Thủ kho
+  category?: string; // Hạng mục
   notes?: string; // Lý do xuất kho
   
   items: OutboundItemDetail[];

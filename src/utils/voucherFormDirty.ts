@@ -9,6 +9,7 @@ export interface InboundFormSnapshotInput {
   formContractNo: string;
   formRequestNo: string;
   formNotes: string;
+  formCategory?: string;
   formInboundType: 'new' | 'return';
   formAttachedDocs: string;
   formSupplier: string;
@@ -29,6 +30,7 @@ export interface OutboundFormSnapshotInput {
   recipientDepartment: string;
   formRequestNo: string;
   formNotes: string;
+  formCategory?: string;
   formOutboundType: 'issue' | 'transfer';
   formItems: readonly OutboundItemDetail[];
 }
@@ -51,6 +53,7 @@ export function computeInboundFormSnapshot(input: InboundFormSnapshotInput): str
     formContractNo: normStr(input.formContractNo),
     formRequestNo: normStr(input.formRequestNo),
     formNotes: normStr(input.formNotes),
+    formCategory: normStr(input.formCategory),
     formInboundType: input.formInboundType,
     formAttachedDocs: normStr(input.formAttachedDocs),
     formSupplier: normStr(input.formSupplier),
@@ -93,6 +96,7 @@ export function computeOutboundFormSnapshot(input: OutboundFormSnapshotInput): s
     recipientDepartment: normStr(input.recipientDepartment),
     formRequestNo: normStr(input.formRequestNo),
     formNotes: normStr(input.formNotes),
+    formCategory: normStr(input.formCategory),
     formOutboundType: input.formOutboundType,
     formItems: (input.formItems || []).map((it) => ({
       materialCode: normStr(it.materialCode),

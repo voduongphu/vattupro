@@ -223,6 +223,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
   const [recipientDepartment, setRecipientDepartment] = useState('');
   const [formRequestNo, setFormRequestNo] = useState('');
   const [formNotes, setFormNotes] = useState('');
+  const [formCategory, setFormCategory] = useState('');
   // Chế độ chỉnh sửa phiếu xuất kho (chỉ dành cho Admin; null = lập phiếu mới)
   const [editingReceipt, setEditingReceipt] = useState<OutboundReceipt | null>(null);
   const lastEditScopeRef = useRef<{
@@ -712,6 +713,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
     setRecipientDepartment('');
     setFormRequestNo('');
     setFormNotes('');
+    setFormCategory('');
     setFormOutboundType('issue');
     setFormError('');
     setFormItemSearch('');
@@ -729,6 +731,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
       recipientDepartment: '',
       formRequestNo: '',
       formNotes: '',
+      formCategory: '',
       formOutboundType: 'issue',
       formItems: []
     });
@@ -822,6 +825,30 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
     const initialRequestNo = rcp.requestNo || '';
     const initialNotes =
       rcp.notes && !rcp.notes.startsWith('Import thành công ') ? rcp.notes : '';
+    const isPlaceholderCat = (raw?: string | null): boolean => {
+      const s = (raw || '').trim().toLowerCase();
+      return (
+        !s ||
+        s === 'n/a' ||
+        s === 'na' ||
+        s === '-' ||
+        s === '--' ||
+        s === 'chung' ||
+        s === 'vật tư dự án' ||
+        s === 'hạng mục dự án' ||
+        s === 'hạng mục lắp đặt'
+      );
+    };
+    const distinctEditCategories = new Set(
+      (rcp.items || [])
+        .map((it) => (it.category || '').trim())
+        .filter((c) => !isPlaceholderCat(c))
+    );
+    const initialCategory = !isPlaceholderCat(rcp.category)
+      ? (rcp.category || '').trim()
+      : distinctEditCategories.size === 1
+        ? Array.from(distinctEditCategories)[0]
+        : '';
     const initialOutboundType: 'issue' | 'transfer' = rcp.outboundType || 'issue';
     const initialItems: OutboundItemDetail[] = (rcp.items || []).map((it, idx) => ({
       ...it,
@@ -837,6 +864,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
     setRecipientDepartment(initialRecipientDept);
     setFormRequestNo(initialRequestNo);
     setFormNotes(initialNotes);
+    setFormCategory(initialCategory);
     setFormOutboundType(initialOutboundType);
     setFormError('');
     setFormItemSearch('');
@@ -854,6 +882,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
       recipientDepartment: initialRecipientDept,
       formRequestNo: initialRequestNo,
       formNotes: initialNotes,
+      formCategory: initialCategory,
       formOutboundType: initialOutboundType,
       formItems: initialItems
     });
@@ -872,6 +901,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
       recipientDepartment,
       formRequestNo,
       formNotes,
+      formCategory,
       formOutboundType,
       formItems
     });
@@ -887,6 +917,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
     recipientDepartment,
     formRequestNo,
     formNotes,
+    formCategory,
     formOutboundType,
     formItems
   ]);
@@ -966,6 +997,42 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
     }
   };
 
+  const availableCategories = useMemo(() => {
+    const isPlaceholderCat = (raw?: string | null): boolean => {
+      const s = (raw || '').trim().toLowerCase();
+      return (
+        !s ||
+        s === 'n/a' ||
+        s === 'na' ||
+        s === '-' ||
+        s === '--' ||
+        s === 'chung' ||
+        s === 'vật tư dự án' ||
+        s === 'hạng mục dự án' ||
+        s === 'hạng mục lắp đặt'
+      );
+    };
+    const set = new Set<string>();
+    for (let i = 0; i < receipts.length; i++) {
+      const rCat = (receipts[i].category || '').trim();
+      if (!isPlaceholderCat(rCat)) set.add(rCat);
+      const items = receipts[i].items || [];
+      for (let j = 0; j < items.length; j++) {
+        const c = (items[j]?.category || '').trim();
+        if (!isPlaceholderCat(c)) set.add(c);
+      }
+    }
+    for (let i = 0; i < materials.length; i++) {
+      const c = (materials[i].category || '').trim();
+      if (!isPlaceholderCat(c)) set.add(c);
+    }
+    for (let i = 0; i < stockRecords.length; i++) {
+      const c = (stockRecords[i].category || '').trim();
+      if (!isPlaceholderCat(c)) set.add(c);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi')).slice(0, 200);
+  }, [receipts, materials, stockRecords]);
+
   const createBlankOutboundItem = (idxOffset = 0): OutboundItemDetail => ({
     id: `out-item-${Date.now()}-${idxOffset}-${Math.random().toString(36).substring(2, 6)}`,
     materialCode: '',
@@ -976,7 +1043,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
     shipment: 'N/A',
     packageNo: '',
     packageName: '',
-    category: 'Vật tư dự án',
+    category: formCategory.trim() || 'Vật tư dự án',
     drawingNo: 'N/A',
     manufacturer: 'N/A',
     supplier: 'N/A',
@@ -2002,6 +2069,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
           recipientDepartment.trim() || editingReceipt.recipientDepartment || 'Tổ thi công',
         recipientName: recipientName.trim(),
         issuerName: editingReceipt.issuerName || editorName,
+        category: formCategory.trim(),
         notes: formNotes.trim(),
         items: normalizedItems,
         packingListSummary: buildPackingListSummary(normalizedItems),
@@ -2038,6 +2106,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
       recipientDepartment: recipientDepartment.trim() || 'Tổ thi công',
       recipientName: recipientName.trim(),
       issuerName: editorName,
+      category: formCategory.trim(),
       notes: formNotes.trim(),
       items: normalizedItems,
       packingListSummary: buildPackingListSummary(normalizedItems),
@@ -2127,6 +2196,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                 r.recipientName.toLowerCase().includes(q) ||
                 (r.requestNo && r.requestNo.toLowerCase().includes(q)) ||
                 (r.departmentName && r.departmentName.toLowerCase().includes(q)) ||
+                (r.category && r.category.toLowerCase().includes(q)) ||
                 (r.notes && r.notes.toLowerCase().includes(q)) ||
                 (r.projectName && r.projectName.toLowerCase().includes(q)) ||
                 (r.packingListSummary && r.packingListSummary.toLowerCase().includes(q));
@@ -3221,7 +3291,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
-                  <div className="md:col-span-2">
+                  <div>
                     <label className="block font-semibold text-slate-700 uppercase mb-1">
                       Lý do xuất kho
                     </label>
@@ -3232,6 +3302,25 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                       placeholder="Ví dụ: Phục vụ công tác thi công UG piping"
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
                     />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 uppercase mb-1">
+                      Hạng mục
+                    </label>
+                    <input
+                      type="text"
+                      list="outbound-category-list"
+                      value={formCategory}
+                      onChange={(e) => setFormCategory(e.target.value)}
+                      placeholder="Ví dụ: Piping, Kết cấu thép, Điện..."
+                      className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
+                    />
+                    <datalist id="outbound-category-list">
+                      {availableCategories.map((cat) => (
+                        <option key={cat} value={cat} />
+                      ))}
+                    </datalist>
                   </div>
 
                   <div className="flex items-center gap-4 py-1.5 px-3 bg-white rounded-lg border border-slate-300">
@@ -4508,10 +4597,16 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                     {viewingReceipt.requestNo || '-'}
                   </span>
                 </div>
-                <div className="col-span-2 md:col-span-3">
+                <div className="col-span-2 md:col-span-2">
                   <span className="text-slate-400 block">Lý do xuất kho:</span>
                   <span className="font-medium text-slate-800" data-user-content="true">
                     {viewingReceipt.notes || '-'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">Hạng mục:</span>
+                  <span className="font-semibold text-slate-900" data-user-content="true">
+                    {viewingReceipt.category || '-'}
                   </span>
                 </div>
                 <div>

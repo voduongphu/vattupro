@@ -117,6 +117,22 @@ function isPlaceholderMetaValue(raw: string | undefined | null): boolean {
   );
 }
 
+function isPlaceholderCategoryValue(raw: string | undefined | null): boolean {
+  const s = (raw || '').trim();
+  if (!s) return true;
+  const lower = s.toLowerCase();
+  return (
+    lower === 'n/a' ||
+    lower === 'na' ||
+    lower === '-' ||
+    lower === '--' ||
+    lower === 'chung' ||
+    lower === 'vật tư dự án' ||
+    lower === 'hạng mục dự án' ||
+    lower === 'hạng mục lắp đặt'
+  );
+}
+
 export interface InboundManagerProps {
   autoOpenCreateToken?: number;
   onAutoOpenCreateConsumed?: (token: number) => void;
@@ -173,6 +189,7 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
   const [formContractNo, setFormContractNo] = useState('');
   const [formRequestNo, setFormRequestNo] = useState('');
   const [formNotes, setFormNotes] = useState('');
+  const [formCategory, setFormCategory] = useState('');
   const [formInboundType, setFormInboundType] = useState<'new' | 'return'>('new');
   const [formAttachedDocs, setFormAttachedDocs] = useState('');
 
@@ -194,6 +211,7 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
   } | null>(null);
   const initialEditSupplierRef = useRef<string>('');
   const initialEditManufacturerRef = useRef<string>('');
+  const initialEditCategoryRef = useRef<string>('');
   const initialFormSnapshotRef = useRef<string | null>(null);
   const voucherFormRef = useRef<HTMLFormElement | null>(null);
   const voucherSubmitBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -403,6 +421,24 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
     for (let i = 0; i < materials.length; i++) {
       const s = (materials[i].supplier || '').trim();
       if (!isPlaceholderMetaValue(s)) set.add(s);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi')).slice(0, 200);
+  }, [receipts, materials]);
+
+  const availableCategories = useMemo(() => {
+    const set = new Set<string>();
+    for (let i = 0; i < receipts.length; i++) {
+      const rCat = (receipts[i].category || '').trim();
+      if (!isPlaceholderCategoryValue(rCat)) set.add(rCat);
+      const items = receipts[i].items || [];
+      for (let j = 0; j < items.length; j++) {
+        const c = (items[j]?.category || '').trim();
+        if (!isPlaceholderCategoryValue(c)) set.add(c);
+      }
+    }
+    for (let i = 0; i < materials.length; i++) {
+      const c = (materials[i].category || '').trim();
+      if (!isPlaceholderCategoryValue(c)) set.add(c);
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi')).slice(0, 200);
   }, [receipts, materials]);
@@ -696,6 +732,7 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
     setFormContractNo('');
     setFormRequestNo('');
     setFormNotes('');
+    setFormCategory('');
     setFormInboundType('new');
     setFormAttachedDocs('');
 
@@ -703,6 +740,7 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
     setFormManufacturer('');
     initialEditSupplierRef.current = '';
     initialEditManufacturerRef.current = '';
+    initialEditCategoryRef.current = '';
     setFormShipment('');
     setFormPackingListNo('');
     setFormDriverVehicle('');
@@ -723,6 +761,7 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
       formContractNo: '',
       formRequestNo: '',
       formNotes: '',
+      formCategory: '',
       formInboundType: 'new',
       formAttachedDocs: '',
       formSupplier: '',
@@ -796,6 +835,16 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
     const initialRequestNo = rcp.requestNo || '';
     const initialNotes =
       rcp.notes && !rcp.notes.startsWith('Import thành công ') ? rcp.notes : '';
+    const distinctEditCategories = new Set(
+      (rcp.items || [])
+        .map((it) => (it.category || '').trim())
+        .filter((c) => !isPlaceholderCategoryValue(c))
+    );
+    const initialCategory = !isPlaceholderCategoryValue(rcp.category)
+      ? (rcp.category || '').trim()
+      : distinctEditCategories.size === 1
+        ? Array.from(distinctEditCategories)[0]
+        : '';
     const initialInboundType: 'new' | 'return' = rcp.inboundType || 'new';
     const initialAttachedDocs = rcp.attachedDocs || '';
 
@@ -882,12 +931,14 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
     setFormContractNo(initialContractNo);
     setFormRequestNo(initialRequestNo);
     setFormNotes(initialNotes);
+    setFormCategory(initialCategory);
     setFormInboundType(initialInboundType);
     setFormAttachedDocs(initialAttachedDocs);
     setFormSupplier(resolvedEditSupplier);
     setFormManufacturer(resolvedEditManufacturer);
     initialEditSupplierRef.current = resolvedEditSupplier;
     initialEditManufacturerRef.current = resolvedEditManufacturer;
+    initialEditCategoryRef.current = initialCategory;
     setFormShipment(initialShipment);
     setFormPackingListNo(initialPackingListNo);
     setFormDriverVehicle(initialDriverVehicle);
@@ -908,6 +959,7 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
       formContractNo: initialContractNo,
       formRequestNo: initialRequestNo,
       formNotes: initialNotes,
+      formCategory: initialCategory,
       formInboundType: initialInboundType,
       formAttachedDocs: initialAttachedDocs,
       formSupplier: resolvedEditSupplier,
@@ -933,6 +985,7 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
       formContractNo,
       formRequestNo,
       formNotes,
+      formCategory,
       formInboundType,
       formAttachedDocs,
       formSupplier,
@@ -955,6 +1008,7 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
     formContractNo,
     formRequestNo,
     formNotes,
+    formCategory,
     formInboundType,
     formAttachedDocs,
     formSupplier,
@@ -1884,9 +1938,12 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
       formShipment.trim() || editingReceipt?.shipment || 'N/A';
     const trimmedFormSup = formSupplier.trim();
     const trimmedFormMaker = formManufacturer.trim();
+    const trimmedFormCat = formCategory.trim();
     const supplierEdited = Boolean(editingReceipt) && trimmedFormSup !== initialEditSupplierRef.current;
     const manufacturerEdited =
       Boolean(editingReceipt) && trimmedFormMaker !== initialEditManufacturerRef.current;
+    const categoryEdited =
+      Boolean(editingReceipt) && trimmedFormCat !== initialEditCategoryRef.current;
 
     const headerSup =
       trimmedFormSup ||
@@ -1977,6 +2034,22 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
             ? headerMaker
             : rawItemMaker;
 
+      const rawItemCat = (it.category || '').trim();
+      const itemCatMatchesOldHeader =
+        categoryEdited &&
+        ((initialEditCategoryRef.current &&
+          normUserKey(rawItemCat) === normUserKey(initialEditCategoryRef.current)) ||
+          (editingReceipt?.category &&
+            normUserKey(rawItemCat) === normUserKey(editingReceipt.category)));
+      const resolvedItemCategory =
+        categoryEdited && trimmedFormCat
+          ? isPlaceholderCategoryValue(rawItemCat) || itemCatMatchesOldHeader
+            ? trimmedFormCat
+            : rawItemCat
+          : isPlaceholderCategoryValue(rawItemCat) || itemCatMatchesOldHeader
+            ? trimmedFormCat || formNotes.trim() || 'Vật tư dự án'
+            : rawItemCat;
+
       return {
         ...it,
         materialCode: resolvedMaterialCode,
@@ -1989,7 +2062,7 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
         shipment: resolvedShp || 'N/A',
         supplier: resolvedItemSup,
         manufacturer: resolvedItemMaker,
-        category: it.category?.trim() || formNotes.trim() || 'Vật tư dự án',
+        category: resolvedItemCategory,
         drawingNo: it.drawingNo?.trim() || 'N/A',
         warehouseName: wh?.name || it.warehouseName || 'Kho Dự Án',
         quantity: qty,
@@ -2032,6 +2105,7 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
         delivererName: formDeliverer.trim() || trimmedFormSup,
         receiverName: editingReceipt.receiverName || receiverFullName,
         driverVehicleNo: formDriverVehicle.trim(),
+        category: trimmedFormCat,
         notes: formNotes.trim(),
         items: normalizedItems,
         packageCount: sums.packageCount,
@@ -2075,6 +2149,7 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
       delivererName: formDeliverer.trim() || formSupplier.trim(),
       receiverName: receiverFullName,
       driverVehicleNo: formDriverVehicle.trim(),
+      category: trimmedFormCat,
       notes: formNotes.trim(),
       items: normalizedItems,
       packageCount: sums.packageCount,
@@ -2165,6 +2240,7 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
                 (r.contractNo && r.contractNo.toLowerCase().includes(q)) ||
                 (r.requestNo && r.requestNo.toLowerCase().includes(q)) ||
                 (r.departmentName && r.departmentName.toLowerCase().includes(q)) ||
+                (r.category && r.category.toLowerCase().includes(q)) ||
                 (r.notes && r.notes.toLowerCase().includes(q)) ||
                 r.packingListNo.toLowerCase().includes(q) ||
                 r.shipment.toLowerCase().includes(q) ||
@@ -3285,7 +3361,7 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
-                  <div className="md:col-span-2">
+                  <div>
                     <label className="block font-semibold text-slate-700 uppercase mb-1">
                       Nội dung nhập kho
                     </label>
@@ -3296,6 +3372,25 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
                       placeholder="Ví dụ: Phục vụ thi công hạng mục PIPING"
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
                     />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 uppercase mb-1">
+                      Hạng mục
+                    </label>
+                    <input
+                      type="text"
+                      list="inbound-category-list"
+                      value={formCategory}
+                      onChange={(e) => setFormCategory(e.target.value)}
+                      placeholder="Ví dụ: Piping, Kết cấu thép, Điện..."
+                      className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
+                    />
+                    <datalist id="inbound-category-list">
+                      {availableCategories.map((cat) => (
+                        <option key={cat} value={cat} />
+                      ))}
+                    </datalist>
                   </div>
 
                   <div className="flex items-center gap-5 py-1.5 px-3 bg-white rounded-lg border border-slate-300">
@@ -4377,10 +4472,16 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
                     {viewingReceipt.requestNo || '-'}
                   </span>
                 </div>
-                <div className="col-span-2 md:col-span-2">
+                <div>
                   <span className="text-slate-400 block">Nội dung:</span>
                   <span className="font-medium text-slate-800" data-user-content="true">
                     {viewingReceipt.notes || '-'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">Hạng mục:</span>
+                  <span className="font-semibold text-slate-900" data-user-content="true">
+                    {viewingReceipt.category || '-'}
                   </span>
                 </div>
                 <div>

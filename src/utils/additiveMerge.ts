@@ -474,7 +474,7 @@ export function computeInboundReceiptDigest(rcp: InboundReceipt): string {
   }
 
   const [hh1, hh2] = hashPair(
-    `IH|${normKey(rcp.receiptCode || rcp.id)}|${rcp.receiptDate || ''}|${rcp.warehouseId || ''}|${rcp.warehouseName || ''}|${rcp.departmentName || ''}|${rcp.contractNo || ''}|${rcp.requestNo || ''}|${rcp.inboundType || ''}|${rcp.amountInWords || ''}|${rcp.attachedDocs || ''}|${rcp.supplier || ''}|${rcp.manufacturer || ''}|${rcp.shipment || ''}|${rcp.packingListNo || ''}|${rcp.delivererName || ''}|${rcp.receiverName || ''}|${rcp.driverVehicleNo || ''}|${rcp.notes || ''}|${Number(rcp.totalQuantity) || 0}|${Number(rcp.totalWeightKg) || 0}|${Number(rcp.totalAmount) || 0}|${rep}`
+    `IH|${normKey(rcp.receiptCode || rcp.id)}|${rcp.receiptDate || ''}|${rcp.warehouseId || ''}|${rcp.warehouseName || ''}|${rcp.departmentName || ''}|${rcp.contractNo || ''}|${rcp.requestNo || ''}|${rcp.inboundType || ''}|${rcp.amountInWords || ''}|${rcp.attachedDocs || ''}|${rcp.supplier || ''}|${rcp.manufacturer || ''}|${rcp.shipment || ''}|${rcp.packingListNo || ''}|${rcp.delivererName || ''}|${rcp.receiverName || ''}|${rcp.driverVehicleNo || ''}|${rcp.category || ''}|${rcp.notes || ''}|${Number(rcp.totalQuantity) || 0}|${Number(rcp.totalWeightKg) || 0}|${Number(rcp.totalAmount) || 0}|${rep}`
   );
 
   let sum1 = hh1;
@@ -503,7 +503,7 @@ export function computeOutboundReceiptDigest(rcp: OutboundReceipt): string {
   }
 
   const [hh1, hh2] = hashPair(
-    `OH|${normKey(rcp.issueCode || rcp.id)}|${rcp.issueDate || ''}|${rcp.warehouseId || ''}|${rcp.warehouseName || ''}|${rcp.departmentName || ''}|${rcp.requestNo || ''}|${rcp.outboundType || ''}|${rcp.projectName || ''}|${rcp.recipientDepartment || ''}|${rcp.recipientName || ''}|${rcp.issuerName || ''}|${rcp.notes || ''}|${Number(rcp.totalQuantity) || 0}|${Number(rcp.totalWeightKg) || 0}|${rep}`
+    `OH|${normKey(rcp.issueCode || rcp.id)}|${rcp.issueDate || ''}|${rcp.warehouseId || ''}|${rcp.warehouseName || ''}|${rcp.departmentName || ''}|${rcp.requestNo || ''}|${rcp.outboundType || ''}|${rcp.projectName || ''}|${rcp.recipientDepartment || ''}|${rcp.recipientName || ''}|${rcp.issuerName || ''}|${rcp.category || ''}|${rcp.notes || ''}|${Number(rcp.totalQuantity) || 0}|${Number(rcp.totalWeightKg) || 0}|${rep}`
   );
 
   let sum1 = hh1;
@@ -1260,6 +1260,8 @@ export function mergeInboundReceiptsAdditive(
             headerNewer && inc.driverVehicleNo !== undefined
               ? inc.driverVehicleNo
               : curr.driverVehicleNo || inc.driverVehicleNo,
+          category:
+            headerNewer && inc.category !== undefined ? inc.category : curr.category || inc.category,
           notes: headerNewer && inc.notes !== undefined ? inc.notes : curr.notes || inc.notes,
           items: mergedItems,
           packageCount: sums.packageCount,
@@ -1475,6 +1477,8 @@ export function mergeOutboundReceiptsAdditive(
           recipientName:
             headerNewer && inc.recipientName ? inc.recipientName : curr.recipientName || inc.recipientName,
           issuerName: headerNewer && inc.issuerName ? inc.issuerName : curr.issuerName || inc.issuerName,
+          category:
+            headerNewer && inc.category !== undefined ? inc.category : curr.category || inc.category,
           notes: headerNewer && inc.notes !== undefined ? inc.notes : curr.notes || inc.notes,
           items: mergedItems,
           packingListSummary: computePackingListSummary(mergedItems),

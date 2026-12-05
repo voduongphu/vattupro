@@ -1014,6 +1014,7 @@ export const COMPREHENSIVE_UI_PHRASES_EN: Record<string, string> = {
   'Quy Cách & Ghi Chú': 'Specification & Notes',
   'Hạng Mục': 'Category',
   'Hạng mục': 'Category',
+  'Ví dụ: Piping, Kết cấu thép, Điện...': 'Example: Piping, Steel Structure, Electrical...',
   'Hạng mục lắp đặt': 'Installation Category',
   'Số lượng': 'Quantity',
   'Số Lượng': 'Quantity',

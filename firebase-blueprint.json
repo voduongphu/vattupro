@@ -661,6 +661,12 @@
           "minLength": 0,
           "maxLength": 200
         },
+        "category": {
+          "type": "string",
+          "description": "Receipt category (Hạng mục).",
+          "minLength": 0,
+          "maxLength": 300
+        },
         "notes": {
           "type": "string",
           "description": "Inbound notes.",
@@ -931,6 +937,12 @@
           "description": "Warehouse keeper or issuer name.",
           "minLength": 0,
           "maxLength": 200
+        },
+        "category": {
+          "type": "string",
+          "description": "Receipt category (Hạng mục).",
+          "minLength": 0,
+          "maxLength": 300
         },
         "notes": {
           "type": "string",

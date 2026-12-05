@@ -268,7 +268,7 @@ service cloud.firestore {
           'workspaceId', 'docId', 'id', 'receiptCode', 'receiptDate', 'warehouseId',
           'warehouseName', 'departmentName', 'contractNo', 'requestNo', 'inboundType',
           'amountInWords', 'attachedDocs', 'supplier', 'manufacturer', 'shipment',
-          'packingListNo', 'delivererName', 'receiverName', 'driverVehicleNo', 'notes',
+          'packingListNo', 'delivererName', 'receiverName', 'driverVehicleNo', 'category', 'notes',
           'packageCount', 'totalQuantity', 'totalWeightKg', 'totalAmount', 'itemCount',
           'chunkCount', 'digest', 'createdBy', 'createdAtIso', 'appUpdatedAt',
           'itemsReplacedAt', 'lastEditedBy', 'lastEditedAt', 'updatedByUid', 'createdAt', 'updatedAt'
@@ -294,6 +294,7 @@ service cloud.firestore {
         data.delivererName is string && data.delivererName.size() <= 200 &&
         data.receiverName is string && data.receiverName.size() <= 200 &&
         data.driverVehicleNo is string && data.driverVehicleNo.size() <= 200 &&
+        (!('category' in data) || (data.category is string && data.category.size() <= 300)) &&
         data.notes is string && data.notes.size() <= 2000 &&
         isNonNegNumber(data.packageCount) &&
         isBoundedNumber(data.totalQuantity) &&
@@ -343,7 +344,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'workspaceId', 'docId', 'id', 'issueCode', 'issueDate', 'warehouseId',
           'warehouseName', 'departmentName', 'requestNo', 'outboundType', 'projectName',
-          'recipientDepartment', 'recipientName', 'issuerName', 'notes', 'packingListSummary',
+          'recipientDepartment', 'recipientName', 'issuerName', 'category', 'notes', 'packingListSummary',
           'totalQuantity', 'totalWeightKg', 'totalAmount', 'itemCount', 'chunkCount',
           'digest', 'createdBy', 'createdAtIso', 'appUpdatedAt', 'itemsReplacedAt',
           'lastEditedBy', 'lastEditedAt', 'updatedByUid', 'createdAt', 'updatedAt'
@@ -363,6 +364,7 @@ service cloud.firestore {
         data.recipientDepartment is string && data.recipientDepartment.size() <= 300 &&
         data.recipientName is string && data.recipientName.size() <= 200 &&
         data.issuerName is string && data.issuerName.size() <= 200 &&
+        (!('category' in data) || (data.category is string && data.category.size() <= 300)) &&
         data.notes is string && data.notes.size() <= 2000 &&
         data.packingListSummary is string && data.packingListSummary.size() <= 500 &&
         isBoundedNumber(data.totalQuantity) &&
@@ -897,7 +899,7 @@ service cloud.firestore {
                 'id', 'receiptCode', 'receiptDate', 'warehouseId', 'warehouseName',
                 'departmentName', 'contractNo', 'requestNo', 'inboundType', 'amountInWords',
                 'attachedDocs', 'supplier', 'manufacturer', 'shipment', 'packingListNo',
-                'delivererName', 'receiverName', 'driverVehicleNo', 'notes', 'packageCount',
+                'delivererName', 'receiverName', 'driverVehicleNo', 'category', 'notes', 'packageCount',
                 'totalQuantity', 'totalWeightKg', 'totalAmount', 'itemCount', 'chunkCount',
                 'digest', 'createdBy', 'createdAtIso', 'appUpdatedAt', 'itemsReplacedAt',
                 'lastEditedBy', 'lastEditedAt', 'updatedByUid', 'updatedAt'
@@ -1016,7 +1018,7 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'id', 'issueCode', 'issueDate', 'warehouseId', 'warehouseName',
                 'departmentName', 'requestNo', 'outboundType', 'projectName',
-                'recipientDepartment', 'recipientName', 'issuerName', 'notes',
+                'recipientDepartment', 'recipientName', 'issuerName', 'category', 'notes',
                 'packingListSummary', 'totalQuantity', 'totalWeightKg', 'totalAmount',
                 'itemCount', 'chunkCount', 'digest', 'createdBy', 'createdAtIso',
                 'appUpdatedAt', 'itemsReplacedAt', 'lastEditedBy', 'lastEditedAt',

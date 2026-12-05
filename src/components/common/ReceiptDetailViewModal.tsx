@@ -275,10 +275,16 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
                   {inbound.requestNo || '-'}
                 </span>
               </div>
-              <div className="col-span-2 md:col-span-2">
+              <div>
                 <span className="text-slate-400 block">Nội dung:</span>
                 <span className="font-medium text-slate-800" data-user-content="true">
                   {inbound.notes || '-'}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-400 block">Hạng mục:</span>
+                <span className="font-semibold text-slate-900" data-user-content="true">
+                  {inbound.category || '-'}
                 </span>
               </div>
               <div>
@@ -322,10 +328,16 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
                   {outbound!.requestNo || '-'}
                 </span>
               </div>
-              <div className="col-span-2 md:col-span-3">
+              <div className="col-span-2 md:col-span-2">
                 <span className="text-slate-400 block">Lý do xuất kho:</span>
                 <span className="font-medium text-slate-800" data-user-content="true">
                   {outbound!.notes || '-'}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-400 block">Hạng mục:</span>
+                <span className="font-semibold text-slate-900" data-user-content="true">
+                  {outbound!.category || '-'}
                 </span>
               </div>
               <div>
