@@ -297,7 +297,7 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
               <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
                 Tự động sinh biên bản giao nhận MGMER từ chi tiết các PYC thuộc{' '}
                 <strong className="text-slate-700">Kho Dự án Long Phú 1</strong> có ngày xuất kho từ{' '}
-                <strong className="text-rose-700">01/12/2026</strong> đến nay.
+                <strong className="text-rose-700">01/01/2026</strong> đến nay.
               </p>
             </div>
           </div>
@@ -323,7 +323,7 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
             <span className="font-mono font-bold text-slate-800">LP1-T08-CDS-MR-0001</span> →{' '}
             <span className="font-mono font-bold text-rose-700">LP1-PTSC08-CDS-MGMER-0001</span>.
             Chỉ áp dụng riêng cho <strong>Kho Dự án Long Phú 1</strong> và các phiếu từ ngày{' '}
-            <strong>01/12/2026</strong> trở đi.
+            <strong>01/01/2026</strong> trở đi.
           </div>
         </div>
       </div>
@@ -349,7 +349,7 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
           <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-blue-700 font-mono tabular-nums">
             {kpiSummary.sourceCount.toLocaleString('vi-VN')}
           </div>
-          <div className="text-[11px] text-slate-400 mt-0.5">Đã gắn số PYC từ 01/12/2026</div>
+          <div className="text-[11px] text-slate-400 mt-0.5">Đã gắn số PYC từ 01/01/2026</div>
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200/80 p-3.5 sm:p-4 shadow-xs">
@@ -432,7 +432,7 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
                       : e.target.value
                   )
                 }
-                title="Từ ngày (tối thiểu 01/12/2026)"
+                title="Từ ngày (tối thiểu 01/01/2026)"
                 className="w-full pl-8 pr-2 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none"
               />
             </div>
@@ -508,7 +508,7 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
                       <p className="text-xs text-slate-500 leading-relaxed">
                         Hệ thống tự động tạo MGMER từ các phiếu xuất kho thuộc{' '}
                         <strong>Kho Dự án Long Phú 1</strong> có nhập <strong>Số PYC/PĐX</strong>{' '}
-                        và ngày lập từ <strong>01/12/2026</strong> trở đi.
+                        và ngày lập từ <strong>01/01/2026</strong> trở đi.
                       </p>
                     </div>
                   </td>

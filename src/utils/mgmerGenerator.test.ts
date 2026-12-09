@@ -109,20 +109,20 @@ describe('mgmerGenerator', () => {
     assert.equal(isLongPhu1Warehouse({ warehouseName: 'Kho Cát Lái' }), false);
   });
 
-  it('enforces 2026-12-01 date cutoff and Long Phu 1 warehouse filter', () => {
+  it('enforces 2026-01-01 date cutoff (all of 2026) and Long Phu 1 warehouse filter', () => {
     const outbounds: OutboundReceipt[] = [
-      // Excluded: before 2026-12-01
+      // Excluded: before 2026-01-01
       makeOutbound({
-        id: 'old-lp1',
-        issueCode: 'PX-LP-2026-0100',
-        issueDate: '2026-11-30',
+        id: 'old-lp1-2025',
+        issueCode: 'PX-LP-2025-0999',
+        issueDate: '2025-12-31',
         requestNo: 'LP1-T08-CDS-MR-0000'
       }),
       // Excluded: wrong warehouse (LTIA)
       makeOutbound({
         id: 'other-wh',
         issueCode: 'PX-LT-2026-0001',
-        issueDate: '2026-12-02',
+        issueDate: '2026-05-12',
         warehouseId: 'wh-ltia',
         warehouseName: 'Kho SBQT Long Thành',
         requestNo: 'LTIA-T08-CDS-MR-0001'
@@ -131,7 +131,7 @@ describe('mgmerGenerator', () => {
       makeOutbound({
         id: 'lp2-wh',
         issueCode: 'PX-LP2-2026-0001',
-        issueDate: '2026-12-03',
+        issueDate: '2026-08-03',
         warehouseId: 'wh-lp2',
         warehouseName: 'Kho Long Phú 2',
         requestNo: 'LP2-T08-CDS-MR-0001'
@@ -140,14 +140,22 @@ describe('mgmerGenerator', () => {
       makeOutbound({
         id: 'no-pyc',
         issueCode: 'PX-LP-2026-0102',
-        issueDate: '2026-12-04',
+        issueDate: '2026-10-04',
         requestNo: ''
       }),
-      // Included: exact cutoff date 2026-12-01 in Long Phu 1
+      // Included: Jan-Nov 2026 receipt in Long Phu 1 (exact start date 2026-01-01)
+      makeOutbound({
+        id: 'ok-jan',
+        issueCode: 'PX-LP-2026-0010',
+        issueDate: MGMER_START_DATE,
+        requestNo: 'LP1-T08-PIPE-MR-0001',
+        category: 'PIPE'
+      }),
+      // Included: Oct 2026 receipt in Long Phu 1
       makeOutbound({
         id: 'ok-1',
         issueCode: 'PX-LP-2026-0201',
-        issueDate: MGMER_START_DATE,
+        issueDate: '2026-10-06',
         requestNo: 'LP1-T08-CDS-MR-0001',
         items: [
           {
@@ -173,7 +181,7 @@ describe('mgmerGenerator', () => {
       makeOutbound({
         id: 'ok-2',
         issueCode: 'PX-LP-2026-0202',
-        issueDate: '2026-12-05',
+        issueDate: '2026-10-08',
         requestNo: 'LP1-T08-CDS-MR 0001',
         items: [
           {
@@ -195,7 +203,7 @@ describe('mgmerGenerator', () => {
           }
         ]
       }),
-      // Included: separate PYC
+      // Included: Dec 2026 receipt in Long Phu 1 (remains included without duplication)
       makeOutbound({
         id: 'ok-3',
         issueCode: 'PX-LP-2026-0203',
@@ -206,18 +214,21 @@ describe('mgmerGenerator', () => {
     ];
 
     const records = generateMgmerRecords({ outbounds, warehouses: SAMPLE_WAREHOUSES });
-    assert.equal(records.length, 2);
+    assert.equal(records.length, 3);
 
-    // Sorted newest first: DUCT-0002 (Dec 8) then CDS-0001 (Dec 5)
+    // Sorted newest first: DUCT-0002 (Dec 8), CDS-0001 (Oct 8), PIPE-0001 (Jan 1)
     assert.equal(records[0].mgmerCode, 'LP1-PTSC08-DUCT-MGMER-0002');
     assert.equal(records[0].system, 'DUCT');
 
     assert.equal(records[1].mgmerCode, 'LP1-PTSC08-CDS-MGMER-0001');
     assert.equal(records[1].system, 'CDS');
-    assert.equal(records[1].date, '2026-12-05');
+    assert.equal(records[1].date, '2026-10-08');
     assert.equal(records[1].sourceReceipts.length, 2);
     assert.equal(records[1].items.length, 2);
     assert.equal(records[1].totalQuantity, 100);
+
+    assert.equal(records[2].mgmerCode, 'LP1-PTSC08-PIPE-MGMER-0001');
+    assert.equal(records[2].date, '2026-01-01');
   });
 
   it('formats bilingual Can Tho date lines and MGMER landscape @page CSS', () => {

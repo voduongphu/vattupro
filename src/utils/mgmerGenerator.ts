@@ -3,9 +3,10 @@ import { foldAsciiUpper } from './materialCodeGenerator.ts';
 import { roundQty } from './additiveMerge.ts';
 
 /**
- * Only auto-generate MGMER records from receipts dated on or after 2026-12-01.
+ * Auto-generate MGMER records for Long Phú 1 receipts dated from 2026-01-01 onward
+ * (covers all of 2026 including Jan–Nov 2026 and Dec 2026 without duplication).
  */
-export const MGMER_START_DATE = '2026-12-01';
+export const MGMER_START_DATE = '2026-01-01';
 
 export const MGMER_DEFAULT_PROJECT_TITLE = 'LONG PHU 1 THERMAL POWER PLANT PROJECT';
 export const MGMER_DEFAULT_RECEIVING_PARTY = 'T08 PTSC-TCC Consortium';

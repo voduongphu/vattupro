@@ -87,7 +87,7 @@ export const COMPREHENSIVE_UI_PHRASES_EN: Record<string, string> = {
   'Tổng Phiếu MGMER': 'Total MGMER Vouchers',
   'Kho Dự án Long Phú 1': 'Long Phu 1 Project Warehouse',
   'Phiếu Xuất Nguồn': 'Source Outbound Vouchers',
-  'Đã gắn số PYC từ 01/12/2026': 'Linked to PYC from 01/12/2026',
+  'Đã gắn số PYC từ 01/01/2026': 'Linked to PYC from 01/01/2026',
   'Tổng Dòng Vật Tư': 'Total Material Lines',
   'Chi tiết vật tư bàn giao': 'Handed-over material items',
   'Tổng SL trên các MGMER': 'Total Qty across MGMERs',
