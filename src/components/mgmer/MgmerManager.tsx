@@ -577,7 +577,7 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
                 <th className="p-3">Kho Dự Án</th>
                 <th className="p-3 text-center">Số Dòng VT</th>
                 <th className="p-3 text-right">Tổng SL</th>
-                <th className={`p-3 text-center ${isAdmin ? 'w-44' : 'w-36'}`}>Thao Tác</th>
+                <th className={`p-3 text-center ${isAdmin ? 'w-32' : 'w-24'}`}>Thao Tác</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -674,19 +674,19 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
                         })}
                       </td>
                       <td
-                        className="p-3"
+                        className="p-2.5"
                         onClick={(e) => {
                           e.stopPropagation();
                         }}
                       >
-                        <div className="flex items-center justify-center gap-1.5">
+                        <div className="flex items-center justify-center gap-1">
                           <button
                             type="button"
                             onClick={() => handleOpenDetail(rec)}
                             className="p-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 transition"
                             title="Xem chi tiết phiếu MGMER"
                           >
-                            <Eye className="w-4 h-4" />
+                            <Eye className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
@@ -694,7 +694,7 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
                             className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 transition"
                             title="Xem & In MGMER khổ A4 ngang"
                           >
-                            <Printer className="w-4 h-4" />
+                            <Printer className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
@@ -702,16 +702,16 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
                             className="p-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 transition"
                             title="Xuất phiếu MGMER ra Excel"
                           >
-                            <FileSpreadsheet className="w-4 h-4" />
+                            <FileSpreadsheet className="w-3.5 h-3.5" />
                           </button>
                           {isAdmin && (
                             <button
                               type="button"
                               onClick={() => handleOpenEdit(rec)}
-                              className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200/80 transition"
+                              className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 transition"
                               title="Chỉnh sửa phiếu MGMER theo thực tế (Admin)"
                             >
-                              <Pencil className="w-4 h-4" />
+                              <Pencil className="w-3.5 h-3.5" />
                             </button>
                           )}
                         </div>

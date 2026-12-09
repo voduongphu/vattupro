@@ -70,12 +70,22 @@ import {
   ArrowDown,
   ShieldAlert,
   ClipboardPaste,
-  Clock
+  Clock,
+  Layers,
+  Package,
+  Scale
 } from 'lucide-react';
 
 const FORM_ITEM_PAGE_SIZE = 100;
 
-export type ReceiptSortField = 'date' | 'code';
+export type ReceiptSortField =
+  | 'date'
+  | 'code'
+  | 'deliverer'
+  | 'warehouse'
+  | 'items'
+  | 'quantity'
+  | 'weight';
 export type SortOrder = 'asc' | 'desc';
 
 function summarizeReceiptStorageLocations(items: InboundItemDetail[]): string {
@@ -302,7 +312,7 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [deferredSearch, filterWarehouse, startDate, endDate]);
+  }, [deferredSearch, filterWarehouse, startDate, endDate, sortField, sortOrder]);
 
   // Đồng bộ làm sạch danh sách checkbox nếu có phiếu vừa bị xóa hoặc đổi quyền user
   useEffect(() => {
@@ -2248,37 +2258,92 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
 
     const sorted = [...filtered];
     sorted.sort((a, b) => {
+      let cmp = 0;
       if (sortField === 'date') {
         const dateA = formatExcelDate(a.receiptDate) || a.receiptDate || '';
         const dateB = formatExcelDate(b.receiptDate) || b.receiptDate || '';
-        if (dateA !== dateB) {
-          return sortOrder === 'desc'
-            ? dateB.localeCompare(dateA)
-            : dateA.localeCompare(dateB);
+        cmp = dateA.localeCompare(dateB);
+        if (cmp === 0) {
+          cmp = (a.receiptCode || '').localeCompare(b.receiptCode || '', 'vi', { numeric: true });
         }
-        return sortOrder === 'desc'
-          ? (b.receiptCode || '').localeCompare(a.receiptCode || '', 'vi', { numeric: true })
-          : (a.receiptCode || '').localeCompare(b.receiptCode || '', 'vi', { numeric: true });
-      } else {
-        const codeA = a.receiptCode || '';
-        const codeB = b.receiptCode || '';
-        const cmp = codeA.localeCompare(codeB, 'vi', { numeric: true });
-        if (cmp !== 0) {
-          return sortOrder === 'desc' ? -cmp : cmp;
+      } else if (sortField === 'code') {
+        cmp = (a.receiptCode || '').localeCompare(b.receiptCode || '', 'vi', { numeric: true });
+        if (cmp === 0) {
+          const dateA = formatExcelDate(a.receiptDate) || a.receiptDate || '';
+          const dateB = formatExcelDate(b.receiptDate) || b.receiptDate || '';
+          cmp = dateA.localeCompare(dateB);
         }
-        const dateA = formatExcelDate(a.receiptDate) || a.receiptDate || '';
-        const dateB = formatExcelDate(b.receiptDate) || b.receiptDate || '';
-        return dateB.localeCompare(dateA);
+      } else if (sortField === 'deliverer') {
+        const delA = (
+          a.delivererName && a.delivererName !== 'Nhập từ File Excel tự động'
+            ? a.delivererName
+            : a.supplier || ''
+        ).trim();
+        const delB = (
+          b.delivererName && b.delivererName !== 'Nhập từ File Excel tự động'
+            ? b.delivererName
+            : b.supplier || ''
+        ).trim();
+        cmp = delA.localeCompare(delB, 'vi');
+      } else if (sortField === 'warehouse') {
+        cmp = (a.warehouseName || '').localeCompare(b.warehouseName || '', 'vi');
+      } else if (sortField === 'items') {
+        cmp = a.items.length - b.items.length;
+      } else if (sortField === 'quantity') {
+        cmp = sumInboundItems(a.items).totalQuantity - sumInboundItems(b.items).totalQuantity;
+      } else if (sortField === 'weight') {
+        cmp = sumInboundItems(a.items).totalWeightKg - sumInboundItems(b.items).totalWeightKg;
       }
+      return sortOrder === 'asc' ? cmp : -cmp;
     });
 
     return sorted;
   }, [authorizedReceipts, deferredSearch, filterWarehouse, startDate, endDate, sortField, sortOrder]);
 
+  const totalPages = Math.max(1, Math.ceil(filteredReceipts.length / pageSize));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+
   const pagedReceipts = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
+    const start = (safeCurrentPage - 1) * pageSize;
     return filteredReceipts.slice(start, start + pageSize);
-  }, [filteredReceipts, currentPage, pageSize]);
+  }, [filteredReceipts, safeCurrentPage, pageSize]);
+
+  const kpiSummary = useMemo(() => {
+    let itemLines = 0;
+    let totalQty = 0;
+    let totalWeightKg = 0;
+    for (let i = 0; i < filteredReceipts.length; i++) {
+      const r = filteredReceipts[i];
+      itemLines += r.items.length;
+      const sums = sumInboundItems(r.items);
+      totalQty += sums.totalQuantity;
+      totalWeightKg += sums.totalWeightKg;
+    }
+    return {
+      receiptCount: filteredReceipts.length,
+      itemLines,
+      totalQty: roundQty(totalQty),
+      totalWeightKg: Math.round(totalWeightKg * 100) / 100
+    };
+  }, [filteredReceipts]);
+
+  const toggleSort = (field: ReceiptSortField) => {
+    if (sortField === field) {
+      setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortField(field);
+      setSortOrder('desc');
+    }
+  };
+
+  const renderSortIcon = (field: ReceiptSortField) => {
+    if (sortField !== field) return <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />;
+    return sortOrder === 'asc' ? (
+      <ArrowUp className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+    ) : (
+      <ArrowDown className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+    );
+  };
 
   // Thao tác chọn checkbox xóa nhiều phiếu nhập (chỉ dành cho Admin, O(pageSize) trên mỗi trang)
   const toggleSelectReceipt = (id: string) => {
@@ -2602,98 +2667,110 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-5">
       {/* Toast */}
       {toast && (
         <div
-          className={`p-4 rounded-xl flex items-center gap-3 border shadow-md animate-in slide-in-from-top-2 ${
+          className={`fixed bottom-4 right-4 z-[80] max-w-md px-4 py-3 rounded-xl shadow-lg border text-xs font-semibold flex items-center gap-2 animate-in fade-in slide-in-from-bottom-2 ${
             toast.type === 'success'
-              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-              : 'bg-rose-50 text-rose-800 border-rose-200'
+              ? 'bg-emerald-600 text-white border-emerald-500'
+              : 'bg-rose-600 text-white border-rose-500'
           }`}
         >
           {toast.type === 'success' ? (
-            <CheckCircle2 className="w-5 h-5 shrink-0" />
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
           ) : (
-            <AlertCircle className="w-5 h-5 shrink-0" />
+            <AlertCircle className="w-4 h-4 shrink-0" />
           )}
-          <span className="text-sm font-medium">{toast.message}</span>
+          <span>{toast.message}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            className="ml-1 opacity-80 hover:opacity-100"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
-      {/* Top Banner & Actions */}
-      <div className="bg-white rounded-2xl p-4 sm:p-6 border border-slate-200/80 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3.5 sm:gap-4">
-        <div className="flex items-start sm:items-center gap-3">
-          <div className="p-2.5 bg-emerald-50 text-emerald-700 rounded-xl shrink-0">
-            <ArrowDownLeft className="w-6 h-6" />
+      {/* Header Banner (Đồng bộ MGMER) */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white flex items-center justify-center shadow-sm shrink-0">
+              <ArrowDownLeft className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
+                Quản Lý Phiếu Nhập Kho (QN-OPR-PR11-FM05.01)
+              </h1>
+              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                Lập &amp; in Phiếu Nhập Kho chuẩn PTSC Quảng Ngãi QLVT theo Mã vật tư, Mã lô, Số lượng, Khối lượng (Kg), Đơn vị giao hàng &amp; Hợp đồng.
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-lg sm:text-xl font-bold text-slate-900">
-              Quản Lý Phiếu Nhập Kho (QN-OPR-PR11-FM05.01)
-            </h1>
-            <p className="text-slate-500 text-xs mt-0.5">
-              Lập & in Phiếu Nhập Kho chuẩn PTSC Quảng Ngãi QLVT theo Mã vật tư, Mã lô, Số lượng, Khối lượng (Kg), Đơn vị giao hàng & Hợp đồng
-            </p>
-          </div>
-        </div>
 
-        <div className="grid grid-cols-1 sm:flex sm:items-center gap-2 sm:gap-2.5 sm:flex-wrap w-full md:w-auto">
-          {isAdmin && selectedIds.size > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            {isAdmin && selectedIds.size > 0 && (
+              <button
+                type="button"
+                onClick={() => setIsDeleteSelectedModalOpen(true)}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-xs transition whitespace-nowrap"
+                title="Xóa các phiếu nhập kho đã đánh dấu chọn"
+              >
+                <Trash2 className="w-4 h-4 shrink-0" />
+                <span>Xóa Đã Chọn ({selectedIds.size.toLocaleString('vi-VN')})</span>
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={() => setIsDeleteSelectedModalOpen(true)}
-              className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-semibold text-xs shadow-md shadow-rose-600/20 transition active:scale-95 min-h-[42px]"
-              title="Xóa các phiếu nhập kho đã đánh dấu chọn"
+              onClick={downloadInboundTemplate}
+              title="Tải tệp Excel mẫu chuẩn để chuẩn bị nhập kho"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition whitespace-nowrap"
             >
-              <Trash2 className="w-4 h-4 shrink-0" />
-              <span>Xóa Đã Chọn ({selectedIds.size.toLocaleString('vi-VN')})</span>
+              <Download className="w-4 h-4 text-slate-500 shrink-0" />
+              <span>Mẫu Excel</span>
             </button>
-          )}
 
-          <button
-            onClick={downloadInboundTemplate}
-            title="Tải tệp Excel mẫu chuẩn để chuẩn bị nhập kho"
-            className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-semibold text-xs transition min-h-[42px]"
-          >
-            <Download className="w-4 h-4 text-slate-500 shrink-0" />
-            <span>Tải Mẫu Excel Nhập Kho</span>
-          </button>
+            <button
+              type="button"
+              onClick={handleExportAllInboundExcel}
+              title="Xuất danh sách phiếu nhập kho ra file Excel"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-4 h-4 shrink-0" />
+              <span>Xuất Excel</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={handleExportAllInboundExcel}
-            title="Xuất danh sách phiếu nhập kho ra file Excel"
-            className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl font-semibold text-xs shadow-xs transition active:scale-95 min-h-[42px]"
-          >
-            <Download className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>Export ra Excel</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!isAdmin && authorizedWarehouses.length === 0) {
+                  showToast('Tài khoản của bạn chưa được Admin phân quyền thao tác trên kho bãi nào.', 'error');
+                  return;
+                }
+                setIsExcelModalOpen(true);
+              }}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold shadow-xs transition whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-4 h-4 shrink-0" />
+              <span>Import Excel</span>
+            </button>
 
-          <button
-            onClick={() => {
-              if (!isAdmin && authorizedWarehouses.length === 0) {
-                showToast('Tài khoản của bạn chưa được Admin phân quyền thao tác trên kho bãi nào.', 'error');
-                return;
-              }
-              setIsExcelModalOpen(true);
-            }}
-            className="flex items-center justify-center gap-1.5 px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-semibold text-xs shadow-md shadow-emerald-700/20 transition active:scale-95 min-h-[42px]"
-          >
-            <FileSpreadsheet className="w-4 h-4 shrink-0" />
-            <span>Import Từ File Excel</span>
-          </button>
-
-          <button
-            onClick={openCreateModal}
-            title="Lập Phiếu Nhập Kho Mới (Ctrl+Space)"
-            className="flex items-center justify-center gap-1.5 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-semibold text-xs shadow-md shadow-blue-500/20 transition active:scale-95 min-h-[42px]"
-          >
-            <Plus className="w-4 h-4 shrink-0" />
-            <span>Lập Phiếu Nhập Kho Mới</span>
-            <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 ml-0.5 rounded bg-blue-700/80 border border-blue-400/50 text-[10px] font-mono text-blue-100 leading-none">
-              Ctrl+Space
-            </kbd>
-          </button>
+            <button
+              type="button"
+              onClick={openCreateModal}
+              title="Lập Phiếu Nhập Kho Mới (Ctrl+Space)"
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs transition whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>Lập Phiếu Nhập</span>
+              <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 ml-0.5 rounded bg-blue-700/80 border border-blue-400/50 text-[10px] font-mono text-blue-100 leading-none">
+                Ctrl+Space
+              </kbd>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -2715,84 +2792,128 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
         </div>
       )}
 
-      {/* Search and Filters */}
-      <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-sm flex flex-col md:flex-row md:items-center gap-3 min-w-0 max-w-full overflow-hidden">
-        <div className="relative flex-1 w-full min-w-0">
-          <input
-            type="text"
-            data-quick-search="primary"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Tìm theo Số phiếu (PNK...), Đơn vị giao hàng, Hợp đồng, Vị trí lưu kho/bãi, Mã lô, Mã/Tên vật tư..."
-            className="w-full pl-9 pr-16 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-sm focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none min-h-[42px]"
-          />
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3.5 sm:top-3" />
-          {!searchTerm && (
-            <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-mono text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none">
-              Ctrl+K
-            </kbd>
-          )}
+      {/* KPI Summary Cards (Đồng bộ MGMER) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-3.5 sm:p-4 shadow-xs">
+          <div className="flex items-center justify-between text-xs text-slate-500 font-medium">
+            <span>Tổng Phiếu Nhập</span>
+            <ArrowDownLeft className="w-4 h-4 text-emerald-600" />
+          </div>
+          <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-slate-900 font-mono tabular-nums">
+            {kpiSummary.receiptCount.toLocaleString('vi-VN')}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">Theo bộ lọc hiện tại</div>
         </div>
 
-        <div className="flex items-center gap-2 w-full md:w-auto flex-wrap min-w-0 max-w-full">
-          <select
-            value={filterWarehouse}
-            onChange={(e) => setFilterWarehouse(e.target.value)}
-            className="w-full sm:w-auto sm:max-w-[240px] min-w-0 max-w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none min-h-[40px] truncate"
-          >
-            <option value="all">Tất cả kho bãi ({authorizedWarehouses.length})</option>
-            {authorizedWarehouses.map((w) => (
-              <option key={w.id} value={w.id} data-user-content="true">
-                {w.name}
-              </option>
-            ))}
-          </select>
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-3.5 sm:p-4 shadow-xs">
+          <div className="flex items-center justify-between text-xs text-slate-500 font-medium">
+            <span>Tổng Dòng Vật Tư</span>
+            <Layers className="w-4 h-4 text-indigo-600" />
+          </div>
+          <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-indigo-700 font-mono tabular-nums">
+            {kpiSummary.itemLines.toLocaleString('vi-VN')}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">Chi tiết vật tư nhập kho</div>
+        </div>
 
-          <div className="flex-1 sm:flex-initial min-w-0 flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs min-h-[40px]">
-            <span className="text-slate-400 shrink-0">Từ:</span>
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-3.5 sm:p-4 shadow-xs">
+          <div className="flex items-center justify-between text-xs text-slate-500 font-medium">
+            <span>Tổng Số Lượng</span>
+            <Package className="w-4 h-4 text-blue-600" />
+          </div>
+          <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-blue-700 font-mono tabular-nums">
+            {kpiSummary.totalQty.toLocaleString('vi-VN')}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">Tổng SL đã nhập kho</div>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-3.5 sm:p-4 shadow-xs">
+          <div className="flex items-center justify-between text-xs text-slate-500 font-medium">
+            <span>Tổng Khối Lượng</span>
+            <Scale className="w-4 h-4 text-emerald-600" />
+          </div>
+          <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-emerald-700 font-mono tabular-nums">
+            {kpiSummary.totalWeightKg.toLocaleString('en-US', {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2
+            })}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">Đơn vị tính: Kg</div>
+        </div>
+      </div>
+
+      {/* Filter & Search Toolbar (Đồng bộ MGMER) */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-3.5 sm:p-4">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+          <div className="md:col-span-5 relative">
             <input
-              type="date"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-              className="w-full min-w-0 bg-transparent text-slate-700 outline-none text-xs"
+              type="text"
+              data-quick-search="primary"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Tìm Số phiếu (PNK...), Đơn vị giao, Hợp đồng, Vị trí, Mã lô, Mã/Tên VT..."
+              className="w-full pl-9 pr-14 py-2 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-xs focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none"
             />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            {searchTerm ? (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600 p-0.5"
+                title="Xóa từ khóa"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            ) : (
+              <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-mono text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none">
+                Ctrl+K
+              </kbd>
+            )}
           </div>
 
-          <div className="flex-1 sm:flex-initial min-w-0 flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs min-h-[40px]">
-            <span className="text-slate-400 shrink-0">Đến:</span>
-            <input
-              type="date"
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-              className="w-full min-w-0 bg-transparent text-slate-700 outline-none text-xs"
-            />
-          </div>
-
-          <div className="flex-1 sm:flex-initial min-w-0 max-w-full flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs min-h-[40px]">
-            <ArrowUpDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-            <span className="text-slate-500 font-medium shrink-0">Sắp xếp:</span>
+          <div className="md:col-span-3">
             <select
-              value={`${sortField}_${sortOrder}`}
-              onChange={(e) => {
-                const [f, o] = e.target.value.split('_') as [ReceiptSortField, SortOrder];
-                setSortField(f);
-                setSortOrder(o);
-                setCurrentPage(1);
-              }}
-              className="flex-1 min-w-0 max-w-full bg-transparent text-slate-800 font-semibold outline-none cursor-pointer text-xs truncate"
+              value={filterWarehouse}
+              onChange={(e) => setFilterWarehouse(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-700 focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none truncate"
             >
-              <option value="date_desc">Ngày: Mới nhất trước (Mặc định)</option>
-              <option value="date_asc">Ngày: Cũ nhất trước</option>
-              <option value="code_desc">Số phiếu: Giảm dần (Z-A / 9-0)</option>
-              <option value="code_asc">Số phiếu: Tăng dần (A-Z / 0-9)</option>
+              <option value="all">Tất cả kho bãi ({authorizedWarehouses.length})</option>
+              {authorizedWarehouses.map((w) => (
+                <option key={w.id} value={w.id} data-user-content="true">
+                  {w.name}
+                </option>
+              ))}
             </select>
+          </div>
+
+          <div className="md:col-span-4 grid grid-cols-2 gap-2">
+            <div className="relative">
+              <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5 pointer-events-none" />
+              <input
+                type="date"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                title="Từ ngày"
+                className="w-full pl-8 pr-2 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none"
+              />
+            </div>
+            <div className="relative">
+              <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5 pointer-events-none" />
+              <input
+                type="date"
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+                title="Đến ngày"
+                className="w-full pl-8 pr-2 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none"
+              />
+            </div>
           </div>
         </div>
       </div>
 
       {/* Thanh thao tác chọn xóa nhiều phiếu nhập (chỉ hiển thị cho Admin khi có chọn checkbox) */}
       {isAdmin && selectedIds.size > 0 && (
-        <div className="bg-blue-50/90 border border-blue-200 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm animate-in slide-in-from-top-2">
+        <div className="bg-blue-50/90 border border-blue-200 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs animate-in slide-in-from-top-2">
           <div className="flex items-center gap-3">
             <div className="min-w-8 px-2 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold text-xs tabular-nums">
               {selectedIds.size.toLocaleString('vi-VN')}
@@ -2851,7 +2972,7 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
             <button
               type="button"
               onClick={() => setIsDeleteSelectedModalOpen(true)}
-              className="flex items-center gap-1.5 px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold shadow-md shadow-rose-600/20 transition active:scale-95 min-h-[36px]"
+              className="flex items-center gap-1.5 px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold shadow-xs transition active:scale-95 min-h-[36px]"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Xóa {selectedIds.size.toLocaleString('vi-VN')} phiếu đã chọn</span>
@@ -2860,14 +2981,14 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
         </div>
       )}
 
-      {/* Receipts Table */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-clip">
+      {/* Main Inbound Receipts Table (Đồng bộ MGMER) */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-clip">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[780px] text-left text-sm">
-            <thead className="bg-slate-50/80 text-slate-600 border-b border-slate-200 text-xs font-semibold uppercase tracking-wider">
+          <table className="w-full min-w-[1040px] text-left text-xs">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
               <tr>
                 {isAdmin && (
-                  <th className="w-12 px-4 py-3.5 text-center">
+                  <th className="w-10 p-3 text-center">
                     <input
                       type="checkbox"
                       checked={isAllPageSelected}
@@ -2884,103 +3005,119 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
                     />
                   </th>
                 )}
-                <th className="px-5 py-3.5 select-none">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span>Số Phiếu & Ngày</span>
-                    <div className="inline-flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-0.5 shadow-xs">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (sortField === 'code') {
-                            setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'));
-                          } else {
-                            setSortField('code');
-                            setSortOrder('asc');
-                          }
-                          setCurrentPage(1);
-                        }}
-                        className={`px-1.5 py-0.5 rounded text-[11px] font-medium inline-flex items-center gap-0.5 transition ${
-                          sortField === 'code'
-                            ? 'bg-blue-600 text-white font-bold'
-                            : 'text-slate-600 hover:bg-slate-100'
-                        }`}
-                        title="Bấm để sắp xếp theo Số phiếu"
-                      >
-                        <span>Số phiếu</span>
-                        {sortField === 'code' ? (
-                          sortOrder === 'asc' ? (
-                            <ArrowUp className="w-3 h-3" />
-                          ) : (
-                            <ArrowDown className="w-3 h-3" />
-                          )
-                        ) : (
-                          <ArrowUpDown className="w-2.5 h-2.5 text-slate-400" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (sortField === 'date') {
-                            setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'));
-                          } else {
-                            setSortField('date');
-                            setSortOrder('desc');
-                          }
-                          setCurrentPage(1);
-                        }}
-                        className={`px-1.5 py-0.5 rounded text-[11px] font-medium inline-flex items-center gap-0.5 transition ${
-                          sortField === 'date'
-                            ? 'bg-blue-600 text-white font-bold'
-                            : 'text-slate-600 hover:bg-slate-100'
-                        }`}
-                        title="Bấm để sắp xếp theo Ngày"
-                      >
-                        <span>Ngày</span>
-                        {sortField === 'date' ? (
-                          sortOrder === 'desc' ? (
-                            <ArrowDown className="w-3 h-3" />
-                          ) : (
-                            <ArrowUp className="w-3 h-3" />
-                          )
-                        ) : (
-                          <ArrowUpDown className="w-2.5 h-2.5 text-slate-400" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
+                <th className="p-3 w-12 text-center">STT</th>
+                <th className="p-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('code')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 whitespace-nowrap"
+                  >
+                    <span>Số Phiếu Nhập</span>
+                    {renderSortIcon('code')}
+                  </button>
                 </th>
-                <th className="px-5 py-3.5">Đơn Vị Giao Hàng & Hợp Đồng</th>
-                <th className="px-5 py-3.5">Bộ Phận & Kho Lưu Trữ</th>
-                <th className="px-5 py-3.5">Nội Dung / Lô Hàng</th>
-                <th className="px-5 py-3.5 text-right">Tổng Số Lượng</th>
-                <th className="px-5 py-3.5 text-right">Tổng Khối Lượng (Kg)</th>
-                <th className="px-5 py-3.5 text-right">Thao Tác</th>
+                <th className="p-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('date')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 whitespace-nowrap"
+                  >
+                    <span>Ngày Nhập</span>
+                    {renderSortIcon('date')}
+                  </button>
+                </th>
+                <th className="p-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('deliverer')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 whitespace-nowrap"
+                  >
+                    <span>Đơn Vị Giao Hàng</span>
+                    {renderSortIcon('deliverer')}
+                  </button>
+                </th>
+                <th className="p-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('warehouse')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 whitespace-nowrap"
+                  >
+                    <span>Kho Lưu Trữ</span>
+                    {renderSortIcon('warehouse')}
+                  </button>
+                </th>
+                <th className="p-3">Nội Dung / Lô Hàng</th>
+                <th className="p-3 text-center">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('items')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 whitespace-nowrap"
+                  >
+                    <span>Số Dòng VT</span>
+                    {renderSortIcon('items')}
+                  </button>
+                </th>
+                <th className="p-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('quantity')}
+                    className="inline-flex items-center justify-end gap-1 hover:text-slate-900 whitespace-nowrap"
+                  >
+                    <span>Tổng SL</span>
+                    {renderSortIcon('quantity')}
+                  </button>
+                </th>
+                <th className="p-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('weight')}
+                    className="inline-flex items-center justify-end gap-1 hover:text-slate-900 whitespace-nowrap"
+                  >
+                    <span>Tổng KL (Kg)</span>
+                    {renderSortIcon('weight')}
+                  </button>
+                </th>
+                <th className={`p-3 text-center ${isAdmin ? 'w-36' : 'w-24'}`}>Thao Tác</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {pagedReceipts.length === 0 ? (
                 <tr>
-                  <td colSpan={isAdmin ? 8 : 7} className="px-6 py-12 text-center text-slate-400">
-                    Không có phiếu nhập kho nào phù hợp điều kiện lọc.
+                  <td colSpan={isAdmin ? 11 : 10} className="p-10 text-center">
+                    <div className="max-w-md mx-auto space-y-2">
+                      <ArrowDownLeft className="w-9 h-9 text-slate-300 mx-auto" />
+                      <div className="font-bold text-slate-700 text-sm">
+                        Không có phiếu nhập kho nào phù hợp điều kiện lọc
+                      </div>
+                      <p className="text-xs text-slate-500 leading-relaxed">
+                        Thử thay đổi bộ lọc tìm kiếm hoặc nhấn <strong>Lập Phiếu Nhập</strong> để tạo mới.
+                      </p>
+                    </div>
                   </td>
                 </tr>
               ) : (
-                pagedReceipts.map((r) => {
+                pagedReceipts.map((r, idx) => {
+                  const rowNum = (safeCurrentPage - 1) * pageSize + idx + 1;
                   const delivererDisplay =
                     r.delivererName && r.delivererName !== 'Nhập từ File Excel tự động'
                       ? r.delivererName
                       : r.supplier;
                   const rowSums = sumInboundItems(r.items);
                   const isRowSelected = isAdmin && selectedIds.has(r.id);
+                  const locSummary = summarizeReceiptStorageLocations(r.items);
                   return (
                     <tr
                       key={r.id}
-                      className={`hover:bg-slate-50/60 transition ${
-                        isRowSelected ? 'bg-blue-50/40' : ''
+                      onClick={() => openDetailModal(r)}
+                      className={`hover:bg-blue-50/40 transition-colors cursor-pointer ${
+                        isRowSelected ? 'bg-blue-50/60' : ''
                       }`}
                     >
                       {isAdmin && (
-                        <td className="w-12 px-4 py-4 text-center">
+                        <td
+                          className="w-10 p-3 text-center"
+                          onClick={(e) => e.stopPropagation()}
+                        >
                           <input
                             type="checkbox"
                             checked={isRowSelected}
@@ -2990,135 +3127,129 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
                           />
                         </td>
                       )}
-                      <td className="px-5 py-4">
-                        <div>
-                          <span className="font-mono font-bold text-xs text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200 inline-block mb-1" data-user-content="true">
-                            {r.receiptCode}
-                          </span>
-                          <div className="text-xs text-slate-500 flex items-center gap-1">
-                            <Calendar className="w-3 h-3 text-slate-400" />
-                            <span>{formatVoucherDateVi(r.receiptDate)}</span>
-                          </div>
-                        </div>
+                      <td className="p-3 text-center font-mono text-slate-400 tabular-nums">
+                        {rowNum.toLocaleString('vi-VN')}
                       </td>
-
-                      <td className="px-5 py-4">
-                        <div className="text-xs font-bold text-slate-900 line-clamp-1">
-                          {delivererDisplay ? (
-                            <span data-user-content="true">{delivererDisplay}</span>
-                          ) : (
-                            <span>Đang cập nhật</span>
-                          )}
+                      <td className="p-3">
+                        <div className="font-mono font-bold text-blue-700 whitespace-nowrap" data-user-content="true">
+                          {r.receiptCode}
                         </div>
-                        {r.contractNo ? (
-                          <div className="text-[11px] text-slate-600 font-mono">
-                            <span>HĐ:</span> <span data-user-content="true">{r.contractNo}</span>
-                          </div>
-                        ) : (
-                          <div className="text-[11px] text-slate-500 font-mono">
-                            PL: <span data-user-content="true">{r.packingListNo}</span>
-                          </div>
-                        )}
-                        {r.requestNo && (
-                          <div className="text-[11px] text-indigo-700 font-mono">
-                            <span>ĐX:</span> <span data-user-content="true">{r.requestNo}</span>
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="px-5 py-4">
-                        {r.departmentName && r.departmentName !== 'DỰ ÁN LTIA-4.9' ? (
-                          <div className="text-xs font-semibold text-slate-800" data-user-content="true">{r.departmentName}</div>
-                        ) : (
-                          <div className="text-xs font-medium text-slate-500">Bộ phận: —</div>
-                        )}
-                        <div className="text-[11px] text-slate-500">
-                          <span>Kho:</span> <span data-user-content="true">{r.warehouseName}</span>
-                        </div>
-                        {(() => {
-                          const locSummary = summarizeReceiptStorageLocations(r.items);
-                          return locSummary ? (
-                            <div
-                              className="text-[11px] text-emerald-700 font-medium mt-0.5 line-clamp-1"
-                              title={`Vị trí lưu kho/bãi: ${locSummary}`}
-                            >
-                              <span>Vị trí:</span> <span data-user-content="true">{locSummary}</span>
-                            </div>
-                          ) : null;
-                        })()}
-                      </td>
-
-                      <td className="px-5 py-4">
-                        <div className="text-xs text-slate-700 line-clamp-2">
-                          {r.notes && !r.notes.startsWith('Import thành công ') ? (
-                            <span data-user-content="true">{r.notes}</span>
-                          ) : (
-                            <>
-                              <span>Shipment:</span> <span data-user-content="true">{r.shipment}</span>
-                            </>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-indigo-700 font-medium mt-0.5">
-                          ({r.items.length.toLocaleString('vi-VN')} mục hàng)
-                        </div>
-                      </td>
-
-                      <td className="px-5 py-4 text-right">
-                        <div className="font-bold text-slate-900 font-mono text-sm tabular-nums">
-                          {rowSums.totalQuantity.toLocaleString('vi-VN')}
-                        </div>
-                        <div className="text-[11px] text-slate-500">
+                        <div className="text-[11px] text-slate-400">
                           {r.inboundType === 'return' ? 'Nhập trả kho' : 'Nhập mới'}
                         </div>
                       </td>
-
-                      <td className="px-5 py-4 text-right font-mono font-bold text-emerald-700 tabular-nums">
+                      <td className="p-3 font-mono text-slate-700 whitespace-nowrap tabular-nums">
+                        {formatVoucherDateVi(r.receiptDate)}
+                      </td>
+                      <td className="p-3">
+                        <div className="font-semibold text-slate-900 line-clamp-1 max-w-[220px]">
+                          {delivererDisplay ? (
+                            <span data-user-content="true">{delivererDisplay}</span>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-mono truncate max-w-[220px]">
+                          {r.contractNo ? (
+                            <>HĐ: <span data-user-content="true">{r.contractNo}</span></>
+                          ) : (
+                            <>PL: <span data-user-content="true">{r.packingListNo || '—'}</span></>
+                          )}
+                          {r.requestNo && (
+                            <span className="text-indigo-700"> · ĐX: <span data-user-content="true">{r.requestNo}</span></span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="p-3">
+                        <div className="font-medium text-slate-800 whitespace-nowrap" data-user-content="true">
+                          {r.warehouseName}
+                        </div>
+                        {(r.departmentName && r.departmentName !== 'DỰ ÁN LTIA-4.9') || locSummary ? (
+                          <div className="text-[11px] text-slate-400 truncate max-w-[190px]" title={locSummary ? `Vị trí: ${locSummary}` : undefined}>
+                            {r.departmentName && r.departmentName !== 'DỰ ÁN LTIA-4.9' && (
+                              <span data-user-content="true">{r.departmentName}</span>
+                            )}
+                            {r.departmentName && r.departmentName !== 'DỰ ÁN LTIA-4.9' && locSummary && ' · '}
+                            {locSummary && (
+                              <span className="text-emerald-700 font-medium" data-user-content="true">
+                                {locSummary}
+                              </span>
+                            )}
+                          </div>
+                        ) : null}
+                      </td>
+                      <td className="p-3">
+                        <div className="text-slate-700 line-clamp-1 max-w-[210px]">
+                          {r.notes && !r.notes.startsWith('Import thành công ') ? (
+                            <span data-user-content="true">{r.notes}</span>
+                          ) : (
+                            <span className="text-slate-500">
+                              SHP: <span data-user-content="true">{r.shipment || '—'}</span>
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="p-3 text-center font-mono font-semibold text-slate-700 tabular-nums">
+                        {r.items.length.toLocaleString('vi-VN')}
+                      </td>
+                      <td className="p-3 text-right font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                        {rowSums.totalQuantity.toLocaleString('vi-VN')}
+                      </td>
+                      <td className="p-3 text-right font-mono font-bold text-emerald-700 tabular-nums whitespace-nowrap">
                         {rowSums.totalWeightKg.toLocaleString('en-US', {
                           minimumFractionDigits: 2,
                           maximumFractionDigits: 2
-                        })}{' '}
-                        Kg
+                        })}
                       </td>
-
-                      <td className="px-5 py-4 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
+                      <td
+                        className="p-2.5"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                        }}
+                      >
+                        <div className="flex items-center justify-center gap-1">
                           <button
+                            type="button"
                             onClick={() => openDetailModal(r)}
-                            className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg border border-blue-200 transition"
+                            className="p-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 transition"
                             title="Xem chi tiết phiếu nhập kho"
                           >
-                            <Eye className="w-4 h-4" />
+                            <Eye className="w-3.5 h-3.5" />
                           </button>
                           <button
+                            type="button"
                             onClick={() => setSelectedReceiptForPrint(r)}
-                            className="p-1.5 text-slate-700 hover:bg-slate-100 rounded-lg border border-slate-200 transition"
+                            className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition"
                             title="In Phiếu Nhập Kho (Mẫu QN-OPR-PR11-FM05.01)"
                           >
-                            <Printer className="w-4 h-4" />
+                            <Printer className="w-3.5 h-3.5" />
                           </button>
                           <button
+                            type="button"
                             onClick={() => handleExportReceiptExcel(r)}
-                            className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded-lg border border-emerald-200 transition"
+                            className="p-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 transition"
                             title="Xuất phiếu nhập kho ra Excel (.xlsx)"
                           >
-                            <FileSpreadsheet className="w-4 h-4" />
+                            <FileSpreadsheet className="w-3.5 h-3.5" />
                           </button>
                           {isAdmin && (
                             <button
+                              type="button"
                               onClick={() => openEditModal(r)}
-                              className="p-1.5 text-amber-700 hover:bg-amber-50 rounded-lg border border-amber-200 transition"
+                              className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 transition"
                               title="Sửa phiếu nhập kho (Admin)"
                             >
-                              <Pencil className="w-4 h-4" />
+                              <Pencil className="w-3.5 h-3.5" />
                             </button>
                           )}
                           {isAdmin && (
                             <button
+                              type="button"
                               onClick={() => handleDeleteReceipt(r)}
-                              className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg border border-rose-200 transition"
+                              className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 transition"
                               title="Xóa phiếu nhập kho"
                             >
-                              <Trash2 className="w-4 h-4" />
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           )}
                         </div>
@@ -3132,11 +3263,14 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
         </div>
 
         <PaginationBar
-          currentPage={currentPage}
+          currentPage={safeCurrentPage}
           totalItems={filteredReceipts.length}
           pageSize={pageSize}
           onPageChange={setCurrentPage}
-          onPageSizeChange={setPageSize}
+          onPageSizeChange={(size) => {
+            setPageSize(size);
+            setCurrentPage(1);
+          }}
           pageSizeOptions={[25, 50, 100]}
           itemLabel="phiếu nhập"
           sticky

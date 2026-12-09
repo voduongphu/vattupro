@@ -12,7 +12,7 @@ import {
 import { StorageService } from '../../services/storage';
 import { FirestoreSyncService } from '../../services/firestoreSync';
 import { SyncService } from '../../services/syncService';
-import { exportToExcel } from '../../services/excelService';
+import { exportToExcel, formatExcelDate, formatVoucherDateVi } from '../../services/excelService';
 import {
   generateNextOsdVoucherCode,
   getAuthorizedWarehouses,
@@ -29,9 +29,9 @@ import {
   FileWarning,
   Plus,
   Search,
-  Filter,
   RotateCcw,
   Download,
+  FileSpreadsheet,
   Eye,
   FileText,
   CheckCircle2,
@@ -51,10 +51,14 @@ import {
   Calendar,
   ExternalLink,
   Loader2,
-  Wifi,
   WifiOff,
-  RefreshCw
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown
 } from 'lucide-react';
+
+type OsdSortField = 'date' | 'code' | 'inbound' | 'warehouse' | 'supplier' | 'quantity' | 'status';
+type SortOrder = 'asc' | 'desc';
 
 export interface OsdManagerProps {
   quickSearchSignal?: { query: string; token: number } | null;
@@ -82,10 +86,12 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
   const [filterWarehouse, setFilterWarehouse] = useState('all');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [sortField, setSortField] = useState<OsdSortField>('date');
+  const [sortOrder, setSortOrder] = useState<SortOrder>('desc');
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
+  const [pageSize, setPageSize] = useState(50);
 
   // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -320,14 +326,19 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
     }
   }, [isAdmin, authorizedWarehouses, filterWarehouse]);
 
-  // Filtered OSD list
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [deferredSearch, filterStatus, filterType, filterWarehouse, startDate, endDate, sortField, sortOrder]);
+
+  // Filtered & Sorted OSD list
   const filteredOsdList = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
-    return authorizedOsdList.filter((osd) => {
+    const list = authorizedOsdList.filter((osd) => {
       if (filterStatus !== 'all' && osd.status !== filterStatus) return false;
       if (filterWarehouse !== 'all' && osd.warehouseId !== filterWarehouse) return false;
-      if (startDate && osd.osdDate < startDate) return false;
-      if (endDate && osd.osdDate > endDate) return false;
+      const normDate = formatExcelDate(osd.osdDate) || osd.osdDate || '';
+      if (startDate && normDate < startDate) return false;
+      if (endDate && normDate > endDate) return false;
 
       if (filterType !== 'all') {
         const hasType = osd.items.some((it) => it.osdType === filterType);
@@ -364,7 +375,60 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
 
       return true;
     });
-  }, [authorizedOsdList, deferredSearch, filterStatus, filterType, filterWarehouse, startDate, endDate]);
+
+    const sorted = [...list].sort((a, b) => {
+      let cmp = 0;
+      if (sortField === 'date') {
+        const dateA = formatExcelDate(a.osdDate) || a.osdDate || '';
+        const dateB = formatExcelDate(b.osdDate) || b.osdDate || '';
+        cmp = dateA.localeCompare(dateB);
+        if (cmp === 0) {
+          cmp = (a.osdCode || '').localeCompare(b.osdCode || '', 'vi', { numeric: true });
+        }
+      } else if (sortField === 'code') {
+        cmp = (a.osdCode || '').localeCompare(b.osdCode || '', 'vi', { numeric: true });
+      } else if (sortField === 'inbound') {
+        cmp = (a.inboundReceiptCode || '').localeCompare(b.inboundReceiptCode || '', 'vi', { numeric: true });
+      } else if (sortField === 'warehouse') {
+        cmp = (a.warehouseName || '').localeCompare(b.warehouseName || '', 'vi');
+      } else if (sortField === 'supplier') {
+        cmp = (a.supplier || '').localeCompare(b.supplier || '', 'vi');
+      } else if (sortField === 'quantity') {
+        cmp = (a.totalOsdQuantity || 0) - (b.totalOsdQuantity || 0);
+      } else if (sortField === 'status') {
+        cmp = (a.status === 'open' ? 0 : 1) - (b.status === 'open' ? 0 : 1);
+      }
+      return sortOrder === 'asc' ? cmp : -cmp;
+    });
+
+    return sorted;
+  }, [authorizedOsdList, deferredSearch, filterStatus, filterType, filterWarehouse, startDate, endDate, sortField, sortOrder]);
+
+  const toggleSort = (field: OsdSortField) => {
+    if (sortField === field) {
+      setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortField(field);
+      setSortOrder('desc');
+    }
+  };
+
+  const renderSortIcon = (field: OsdSortField) => {
+    if (sortField !== field) return <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />;
+    return sortOrder === 'asc' ? (
+      <ArrowUp className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+    ) : (
+      <ArrowDown className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+    );
+  };
+
+  const hasActiveFilter =
+    Boolean(searchTerm.trim()) ||
+    filterStatus !== 'all' ||
+    filterType !== 'all' ||
+    filterWarehouse !== 'all' ||
+    Boolean(startDate) ||
+    Boolean(endDate);
 
   // Statistics KPI Summary
   const stats = useMemo(() => {
@@ -822,58 +886,70 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
   const selectedInboundReceipt = inbounds.find((r) => r.id === selectedInboundId);
 
   return (
-    <div className="space-y-4 sm:space-y-6">
+    <div className="space-y-4 sm:space-y-5">
       {/* Toast Notification */}
       {toast && (
         <div
-          className={`fixed top-4 right-4 z-50 px-4 py-3 rounded-xl shadow-lg border text-sm font-medium flex items-center gap-2 ${
+          className={`fixed bottom-4 right-4 z-[80] max-w-md px-4 py-3 rounded-xl shadow-lg border text-xs font-semibold flex items-center gap-2 animate-in fade-in slide-in-from-bottom-2 ${
             toast.type === 'error'
-              ? 'bg-rose-50 text-rose-800 border-rose-200'
-              : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+              ? 'bg-rose-600 text-white border-rose-500'
+              : 'bg-emerald-600 text-white border-emerald-500'
           }`}
         >
           {toast.type === 'error' ? (
-            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <AlertTriangle className="w-4 h-4 shrink-0" />
           ) : (
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
           )}
           <span>{toast.message}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            className="ml-1 opacity-80 hover:opacity-100"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
-      {/* Header Banner */}
-      <div className="bg-white rounded-2xl p-4 sm:p-6 border border-slate-200/80 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3.5 sm:gap-4">
-        <div className="flex items-start sm:items-center gap-3">
-          <div className="p-2.5 bg-amber-50 text-amber-700 rounded-xl shrink-0">
-            <FileWarning className="w-6 h-6" />
+      {/* Header Banner (Đồng bộ MGMER) */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 text-white flex items-center justify-center shadow-sm shrink-0">
+              <FileWarning className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
+                Quản Lý Vật Tư OSD (Overage - Shortage - Damage)
+              </h1>
+              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                Lập biên bản hàng Thừa - Thiếu - Hư hỏng từ phiếu nhập kho, đính kèm biên bản PDF &amp; theo dõi trạng thái Mở / Đóng.
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-lg sm:text-xl font-bold text-slate-900">
-              Quản Lý Vật Tư OSD (Overage - Shortage - Damage)
-            </h1>
-            <p className="text-slate-500 text-xs mt-0.5">
-              Lập biên bản hàng Thừa - Thiếu - Hư hỏng từ phiếu nhập kho, đính kèm biên bản PDF &amp; theo dõi trạng thái Mở / Đóng
-            </p>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              disabled={filteredOsdList.length === 0}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold shadow-xs transition whitespace-nowrap"
+              title="Xuất danh sách OSD ra file Excel"
+            >
+              <FileSpreadsheet className="w-4 h-4 shrink-0" />
+              <span>Xuất Danh Sách Excel</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs transition whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>Lập Phiếu OSD Mới</span>
+            </button>
           </div>
-        </div>
-
-        <div className="flex items-center gap-2 w-full md:w-auto">
-          <button
-            onClick={openCreateModal}
-            className="flex-1 md:flex-initial flex items-center justify-center gap-1.5 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold shadow-md shadow-blue-600/20 transition active:scale-95 min-h-[42px]"
-          >
-            <Plus className="w-4 h-4 shrink-0" />
-            <span>Lập Phiếu OSD Mới</span>
-          </button>
-
-          <button
-            onClick={handleExportExcel}
-            className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-semibold shadow-md shadow-emerald-700/20 transition active:scale-95 min-h-[42px]"
-            title="Xuất danh sách OSD ra file Excel"
-          >
-            <Download className="w-4 h-4 shrink-0" />
-            <span className="hidden sm:inline">Xuất Excel</span>
-          </button>
         </div>
       </div>
 
@@ -903,14 +979,9 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
               <WifiOff className="w-5 h-5 text-amber-700" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h4 className="text-sm font-bold text-amber-950">
-                  Thiết bị đang mất kết nối Internet (Ngoại tuyến)
-                </h4>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-200/90 text-amber-900 uppercase tracking-wider">
-                  Chế độ lưu Offline
-                </span>
-              </div>
+              <h4 className="text-sm font-bold text-amber-950">
+                Thiết bị đang mất kết nối Internet (Chế độ lưu Offline)
+              </h4>
               <p className="text-xs text-amber-900/90 mt-1 leading-relaxed">
                 Bạn vẫn có thể tạo, chỉnh sửa, đính kèm biên bản PDF hoặc chuyển trạng thái OSD bình thường. Tất cả dữ liệu được lưu an toàn trong bộ nhớ thiết bị này và sẽ tự động đồng bộ lên Đám mây &amp; máy chủ ngay khi có mạng trở lại.
               </p>
@@ -927,14 +998,9 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
               <AlertTriangle className="w-5 h-5 text-rose-700" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h4 className="text-sm font-bold text-rose-950">
-                  Đồng bộ dữ liệu OSD bị gián đoạn
-                </h4>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-200/90 text-rose-900 uppercase tracking-wider">
-                  Thông báo
-                </span>
-              </div>
+              <h4 className="text-sm font-bold text-rose-950">
+                Đồng bộ dữ liệu OSD bị gián đoạn
+              </h4>
               <p className="text-xs text-rose-900/90 mt-1 leading-relaxed">
                 {syncFeedback.message} — Dữ liệu trên máy này vẫn an toàn. Vui lòng sử dụng nút &ldquo;Đồng Bộ Cloud&rdquo; trên thanh tiêu đề chính khi kết nối mạng ổn định.
               </p>
@@ -942,171 +1008,133 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
           </div>
           <div className="flex items-center gap-2 w-full sm:w-auto">
             <button
+              type="button"
               onClick={() => setSyncFeedback(null)}
               className="px-3.5 py-2 bg-white hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-semibold transition"
             >
-              Đã hiểu & Bỏ qua
+              Đã hiểu &amp; Bỏ qua
             </button>
           </div>
         </div>
       )}
 
-      {/* Bảng tổng hợp KPI các OSD (Bao nhiêu cái Mở, bao nhiêu cái Đóng) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
-        {/* Tổng số OSD */}
-        <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-slate-400 uppercase">Tổng Phiếu OSD</span>
-            <FileText className="w-4 h-4 text-slate-400" />
+      {/* KPI Summary Cards (Đồng bộ MGMER) */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-3.5 sm:p-4 shadow-xs">
+          <div className="flex items-center justify-between text-xs text-slate-500 font-medium">
+            <span>Tổng Phiếu OSD</span>
+            <FileText className="w-4 h-4 text-slate-500" />
           </div>
-          <span className="text-xl sm:text-2xl font-extrabold text-slate-800 font-mono tabular-nums mt-1 block">
-            {stats.totalReceipts}
-          </span>
-          <span className="text-[10px] text-slate-500 block mt-0.5">
+          <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-slate-900 font-mono tabular-nums">
+            {stats.totalReceipts.toLocaleString('vi-VN')}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">
             {stats.totalAffectedQty.toLocaleString('vi-VN')} vật tư ảnh hưởng
-          </span>
+          </div>
         </div>
 
-        {/* OSD Đang MỞ */}
-        <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-amber-300 shadow-sm bg-gradient-to-br from-amber-50/70 via-white to-white">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-amber-800 uppercase flex items-center gap-1">
-              <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-              <span>OSD Đang Mở</span>
-            </span>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-200/80 text-amber-900">
-              Chưa xong
-            </span>
+        <div className="bg-white rounded-2xl border border-amber-200/90 p-3.5 sm:p-4 shadow-xs">
+          <div className="flex items-center justify-between text-xs text-amber-800 font-medium">
+            <span>OSD Đang Mở</span>
+            <Clock className="w-4 h-4 text-amber-600" />
           </div>
-          <span className="text-xl sm:text-2xl font-extrabold text-amber-700 font-mono tabular-nums mt-1 block">
-            {stats.openCount}
-          </span>
-          <span className="text-[10px] text-amber-700/80 block mt-0.5 font-medium">
-            Biên bản đang xử lý
-          </span>
+          <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-amber-700 font-mono tabular-nums">
+            {stats.openCount.toLocaleString('vi-VN')}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">Biên bản chưa xong</div>
         </div>
 
-        {/* OSD Đã ĐÓNG */}
-        <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-emerald-300 shadow-sm bg-gradient-to-br from-emerald-50/70 via-white to-white">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-emerald-800 uppercase flex items-center gap-1">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span>OSD Đã Đóng</span>
-            </span>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-200/80 text-emerald-900">
-              Hoàn thành
-            </span>
+        <div className="bg-white rounded-2xl border border-emerald-200/90 p-3.5 sm:p-4 shadow-xs">
+          <div className="flex items-center justify-between text-xs text-emerald-800 font-medium">
+            <span>OSD Đã Đóng</span>
+            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
           </div>
-          <span className="text-xl sm:text-2xl font-extrabold text-emerald-700 font-mono tabular-nums mt-1 block">
-            {stats.closedCount}
-          </span>
-          <span className="text-[10px] text-emerald-700/80 block mt-0.5 font-medium">
-            Đã xử lý giải quyết
-          </span>
+          <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-emerald-700 font-mono tabular-nums">
+            {stats.closedCount.toLocaleString('vi-VN')}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">Đã xử lý hoàn thành</div>
         </div>
 
-        {/* Thừa (Overage) */}
-        <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-purple-200/80 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-purple-700 uppercase">Thừa (Overage)</span>
-            <span className="w-2 h-2 rounded-full bg-purple-500"></span>
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-3.5 sm:p-4 shadow-xs">
+          <div className="flex items-center justify-between text-xs text-slate-500 font-medium">
+            <span>Thừa (Overage)</span>
+            <Layers className="w-4 h-4 text-purple-600" />
           </div>
-          <span className="text-xl font-bold text-purple-800 font-mono tabular-nums mt-1 block">
-            {stats.overageItemsCount}
-          </span>
-          <span className="text-[10px] text-slate-500 block mt-0.5">Mục hàng thừa</span>
+          <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-purple-700 font-mono tabular-nums">
+            {stats.overageItemsCount.toLocaleString('vi-VN')}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">Mục hàng thừa</div>
         </div>
 
-        {/* Thiếu (Shortage) */}
-        <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-rose-200/80 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-rose-700 uppercase">Thiếu (Shortage)</span>
-            <span className="w-2 h-2 rounded-full bg-rose-500"></span>
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-3.5 sm:p-4 shadow-xs">
+          <div className="flex items-center justify-between text-xs text-slate-500 font-medium">
+            <span>Thiếu (Shortage)</span>
+            <AlertTriangle className="w-4 h-4 text-rose-600" />
           </div>
-          <span className="text-xl font-bold text-rose-800 font-mono tabular-nums mt-1 block">
-            {stats.shortageItemsCount}
-          </span>
-          <span className="text-[10px] text-slate-500 block mt-0.5">Mục hàng thiếu</span>
+          <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-rose-700 font-mono tabular-nums">
+            {stats.shortageItemsCount.toLocaleString('vi-VN')}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">Mục hàng thiếu</div>
         </div>
 
-        {/* Hư hỏng (Damage) */}
-        <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-orange-200/80 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-orange-700 uppercase">Hư Hỏng (Damage)</span>
-            <span className="w-2 h-2 rounded-full bg-orange-500"></span>
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-3.5 sm:p-4 shadow-xs">
+          <div className="flex items-center justify-between text-xs text-slate-500 font-medium">
+            <span>Hư Hỏng (Damage)</span>
+            <FileWarning className="w-4 h-4 text-orange-600" />
           </div>
-          <span className="text-xl font-bold text-orange-800 font-mono tabular-nums mt-1 block">
-            {stats.damageItemsCount}
-          </span>
-          <span className="text-[10px] text-slate-500 block mt-0.5">Mục hàng hư hỏng</span>
+          <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-orange-700 font-mono tabular-nums">
+            {stats.damageItemsCount.toLocaleString('vi-VN')}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">Mục hàng hư hỏng</div>
         </div>
       </div>
 
-      {/* Filter Bar */}
-      <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-sm space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-          <div className="flex items-center gap-2 text-xs font-bold text-slate-800 uppercase tracking-wider">
-            <Filter className="w-4 h-4 text-blue-600 shrink-0" />
-            <span>Bộ Lọc &amp; Tra Cứu Biên Bản OSD</span>
-          </div>
-          <button
-            onClick={handleResetFilter}
-            className="text-xs font-medium text-slate-500 hover:text-blue-700 flex items-center gap-1 transition py-1 px-2 rounded-lg hover:bg-slate-100"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Đặt lại bộ lọc</span>
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3 text-xs">
-          {/* Search Bar */}
-          <div className="sm:col-span-2 relative">
-            <label className="block text-[11px] font-semibold text-slate-600 uppercase mb-1">
-              Tìm kiếm tổng hợp
-            </label>
-            <div className="relative">
-              <input
-                type="text"
-                data-quick-search="primary"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Mã OSD, phiếu nhập, NCC, mã vật tư, số kiện..."
-                className="w-full pl-8 pr-14 py-2 bg-slate-50 border border-slate-200 rounded-lg outline-none focus:bg-white focus:ring-2 focus:ring-blue-500"
-              />
-              <Search className="w-4 h-4 text-slate-400 absolute left-2.5 top-2.5" />
-              {!searchTerm && (
-                <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-mono text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none">
-                  Ctrl+K
-                </kbd>
-              )}
-            </div>
+      {/* Filter & Search Toolbar (Đồng bộ MGMER) */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-3.5 sm:p-4 space-y-2.5">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+          <div className="md:col-span-4 relative">
+            <input
+              type="text"
+              data-quick-search="primary"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Tìm Mã OSD, Phiếu nhập, NCC, Mã VT, Số kiện..."
+              className="w-full pl-9 pr-14 py-2 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-xs focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none"
+            />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            {searchTerm ? (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600 p-0.5"
+                title="Xóa từ khóa"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            ) : (
+              <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-mono text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none">
+                Ctrl+K
+              </kbd>
+            )}
           </div>
 
-          {/* Filter Status */}
-          <div className="min-w-0">
-            <label className="block text-[11px] font-semibold text-slate-600 uppercase mb-1">
-              Trạng thái xử lý
-            </label>
+          <div className="md:col-span-2">
             <select
               value={filterStatus}
               onChange={(e) => setFilterStatus(e.target.value as any)}
-              className="w-full min-w-0 max-w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-lg outline-none truncate"
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-700 focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none truncate"
             >
-              <option value="all">Tất cả ({authorizedOsdList.length})</option>
+              <option value="all">Tất cả trạng thái ({authorizedOsdList.length})</option>
               <option value="open">Đang Mở ({stats.openCount})</option>
               <option value="closed">Đã Đóng ({stats.closedCount})</option>
             </select>
           </div>
 
-          {/* Filter OSD Type */}
-          <div className="min-w-0">
-            <label className="block text-[11px] font-semibold text-slate-600 uppercase mb-1">
-              Phân loại OSD
-            </label>
+          <div className="md:col-span-2">
             <select
               value={filterType}
               onChange={(e) => setFilterType(e.target.value as any)}
-              className="w-full min-w-0 max-w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-lg outline-none truncate"
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-700 focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none truncate"
             >
               <option value="all">Tất cả loại OSD</option>
               <option value="shortage">Thiếu (Shortage)</option>
@@ -1115,15 +1143,11 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
             </select>
           </div>
 
-          {/* Filter Warehouse */}
-          <div className="min-w-0">
-            <label className="block text-[11px] font-semibold text-slate-600 uppercase mb-1">
-              Kho bãi tiếp nhận
-            </label>
+          <div className="md:col-span-2">
             <select
               value={filterWarehouse}
               onChange={(e) => setFilterWarehouse(e.target.value)}
-              className="w-full min-w-0 max-w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-lg outline-none truncate"
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-700 focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none truncate"
             >
               <option value="all">Tất cả kho ({authorizedWarehouses.length})</option>
               {authorizedWarehouses.map((w) => (
@@ -1133,155 +1157,255 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
               ))}
             </select>
           </div>
+
+          <div className="md:col-span-2 flex items-center gap-1.5">
+            <div className="relative flex-1 min-w-0">
+              <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-2 top-2.5 pointer-events-none" />
+              <input
+                type="date"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                title="Từ ngày"
+                className="w-full pl-7 pr-1.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none"
+              />
+            </div>
+            <div className="relative flex-1 min-w-0">
+              <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-2 top-2.5 pointer-events-none" />
+              <input
+                type="date"
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+                title="Đến ngày"
+                className="w-full pl-7 pr-1.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none"
+              />
+            </div>
+            {hasActiveFilter && (
+              <button
+                type="button"
+                onClick={handleResetFilter}
+                title="Đặt lại bộ lọc"
+                className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 transition shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Main OSD Table */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-clip">
-        <div className="p-3.5 sm:p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-          <div className="font-bold text-slate-900 text-sm">
-            Danh Sách Biên Bản OSD ({filteredOsdList.length.toLocaleString('vi-VN')} biên bản)
-          </div>
-          <span className="text-xs text-slate-500">
-            Click vào ô [Mở] hoặc [Đóng] để cập nhật trạng thái trực tiếp
-          </span>
-        </div>
-
+      {/* Main OSD Table (Đồng bộ MGMER) */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-clip">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs min-w-[1100px]">
-            <thead className="bg-slate-50/90 text-slate-700 font-semibold border-b border-slate-200 uppercase tracking-wider text-[11px]">
+          <table className="w-full min-w-[1120px] text-left text-xs">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
               <tr>
-                <th className="p-3 w-10 text-center">STT</th>
-                <th className="p-3 w-32">MÃ BIÊN BẢN</th>
-                <th className="p-3 w-24">NGÀY LẬP</th>
-                <th className="p-3 w-32">PHIẾU NHẬP NGUỒN</th>
-                <th className="p-3 w-36">KHO TIẾP NHẬN</th>
-                <th className="p-3 w-40">ĐƠN VỊ GIAO / NCC</th>
-                <th className="p-3 w-28 text-center">PHÂN LOẠI</th>
-                <th className="p-3 w-44">VẬT TƯ BỊ ẢNH HƯỞNG</th>
-                <th className="p-3 w-32 text-center">BIÊN BẢN PDF</th>
-                <th className="p-3 w-44 text-center">TRẠNG THÁI XỬ LÝ (TICK THỦ CÔNG)</th>
-                <th className="p-3 w-28 text-center">THAO TÁC</th>
+                <th className="p-3 w-12 text-center">STT</th>
+                <th className="p-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('code')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 whitespace-nowrap"
+                  >
+                    <span>Mã Biên Bản</span>
+                    {renderSortIcon('code')}
+                  </button>
+                </th>
+                <th className="p-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('date')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 whitespace-nowrap"
+                  >
+                    <span>Ngày Lập</span>
+                    {renderSortIcon('date')}
+                  </button>
+                </th>
+                <th className="p-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('inbound')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 whitespace-nowrap"
+                  >
+                    <span>Phiếu Nhập Nguồn</span>
+                    {renderSortIcon('inbound')}
+                  </button>
+                </th>
+                <th className="p-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('warehouse')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 whitespace-nowrap"
+                  >
+                    <span>Kho Tiếp Nhận</span>
+                    {renderSortIcon('warehouse')}
+                  </button>
+                </th>
+                <th className="p-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('supplier')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 whitespace-nowrap"
+                  >
+                    <span>Đơn Vị Giao / NCC</span>
+                    {renderSortIcon('supplier')}
+                  </button>
+                </th>
+                <th className="p-3 text-center">Phân Loại</th>
+                <th className="p-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('quantity')}
+                    className="inline-flex items-center justify-end gap-1 hover:text-slate-900 whitespace-nowrap"
+                  >
+                    <span>SL Ảnh Hưởng</span>
+                    {renderSortIcon('quantity')}
+                  </button>
+                </th>
+                <th className="p-3 text-center">PDF</th>
+                <th className="p-3 text-center">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('status')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 whitespace-nowrap"
+                  >
+                    <span>Trạng Thái</span>
+                    {renderSortIcon('status')}
+                  </button>
+                </th>
+                <th className="p-3 w-24 text-center">Thao Tác</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {pagedList.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="p-12 text-center text-slate-400 text-sm">
-                    Chưa có biên bản OSD nào khớp với bộ lọc. Hãy bấm &quot;Lập Phiếu OSD Mới&quot; để bắt đầu.
+                  <td colSpan={11} className="p-10 text-center">
+                    <div className="max-w-md mx-auto space-y-2">
+                      <FileWarning className="w-9 h-9 text-slate-300 mx-auto" />
+                      <div className="font-bold text-slate-700 text-sm">
+                        Chưa có biên bản OSD nào khớp với bộ lọc
+                      </div>
+                      <p className="text-xs text-slate-500 leading-relaxed">
+                        Thử thay đổi bộ lọc tìm kiếm hoặc nhấn <strong>Lập Phiếu OSD Mới</strong> để bắt đầu.
+                      </p>
+                    </div>
                   </td>
                 </tr>
               ) : (
                 pagedList.map((osd, idx) => {
+                  const rowNum = (safePage - 1) * pageSize + idx + 1;
                   const hasShortage = osd.items.some((it) => it.osdType === 'shortage');
                   const hasDamage = osd.items.some((it) => it.osdType === 'damage');
                   const hasOverage = osd.items.some((it) => it.osdType === 'overage');
+                  const typeLabels: string[] = [];
+                  if (hasDamage) typeLabels.push('Hư hỏng');
+                  if (hasShortage) typeLabels.push('Thiếu');
+                  if (hasOverage) typeLabels.push('Thừa');
 
                   return (
-                    <tr key={osd.id} className="hover:bg-slate-50/80 transition">
-                      <td className="p-3 text-center text-slate-400 font-mono">
-                        {(safePage - 1) * pageSize + idx + 1}
+                    <tr
+                      key={osd.id}
+                      onClick={() => setViewingOsd(osd)}
+                      className="hover:bg-blue-50/40 transition-colors cursor-pointer"
+                    >
+                      <td className="p-3 text-center text-slate-400 font-mono tabular-nums">
+                        {rowNum.toLocaleString('vi-VN')}
                       </td>
 
                       {/* Mã biên bản OSD */}
-                      <td className="p-3 font-mono font-bold text-blue-700" data-user-content="true">
+                      <td className="p-3 font-mono font-bold text-amber-700 whitespace-nowrap" data-user-content="true">
                         {osd.osdCode}
                       </td>
 
                       {/* Ngày lập */}
-                      <td className="p-3 font-mono text-slate-600">
-                        {osd.osdDate}
+                      <td className="p-3 font-mono text-slate-700 whitespace-nowrap tabular-nums">
+                        {formatVoucherDateVi(osd.osdDate)}
                       </td>
 
                       {/* Phiếu nhập nguồn */}
                       <td className="p-3">
-                        <span className="font-mono font-semibold text-slate-900 block" data-user-content="true">
+                        <span className="font-mono font-semibold text-blue-700 block whitespace-nowrap" data-user-content="true">
                           {osd.inboundReceiptCode}
                         </span>
                         {osd.packingListNo && (
-                          <span className="text-[10px] text-slate-500 font-mono block">
+                          <span className="text-[11px] text-slate-400 font-mono block truncate max-w-[160px]">
                             PL: <span data-user-content="true">{osd.packingListNo}</span>
                           </span>
                         )}
                       </td>
 
                       {/* Kho bãi */}
-                      <td className="p-3 font-medium text-slate-700" data-user-content="true">
+                      <td className="p-3 font-medium text-slate-800 whitespace-nowrap" data-user-content="true">
                         {osd.warehouseName}
                       </td>
 
                       {/* Đơn vị giao / NCC */}
-                      <td className="p-3 text-slate-700 line-clamp-1" data-user-content="true">
-                        {osd.supplier || 'N/A'}
+                      <td className="p-3 text-slate-700">
+                        <div className="line-clamp-1 max-w-[180px]" data-user-content="true">
+                          {osd.supplier || '—'}
+                        </div>
                       </td>
 
                       {/* Phân loại OSD */}
-                      <td className="p-3 text-center">
-                        <div className="flex flex-col gap-1 items-center">
-                          {hasDamage && (
-                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-orange-100 text-orange-800 border border-orange-200">
-                              Hư hỏng
-                            </span>
-                          )}
-                          {hasShortage && (
-                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200">
-                              Thiếu
-                            </span>
-                          )}
-                          {hasOverage && (
-                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
-                              Thừa
-                            </span>
-                          )}
+                      <td className="p-3 text-center whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1 text-[11px] font-semibold">
+                          {hasDamage && <span className="text-orange-700">Hư hỏng</span>}
+                          {hasDamage && (hasShortage || hasOverage) && <span className="text-slate-300">·</span>}
+                          {hasShortage && <span className="text-rose-700">Thiếu</span>}
+                          {hasShortage && hasOverage && <span className="text-slate-300">·</span>}
+                          {hasOverage && <span className="text-purple-700">Thừa</span>}
+                          {typeLabels.length === 0 && <span className="text-slate-400">—</span>}
                         </div>
                       </td>
 
                       {/* Vật tư bị ảnh hưởng */}
-                      <td className="p-3">
-                        <span className="font-semibold text-slate-900 block">
-                          {osd.items.length} mục vật tư (SL: {osd.totalOsdQuantity})
-                        </span>
-                        <span className="text-[10px] text-slate-500 line-clamp-1" data-user-content="true">
-                          {osd.items.map((it) => it.materialCode).filter(Boolean).join(', ')}
-                        </span>
+                      <td className="p-3 text-right">
+                        <div className="font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                          {osd.totalOsdQuantity.toLocaleString('vi-VN')}
+                        </div>
+                        <div className="text-[11px] text-slate-400 truncate max-w-[140px] ml-auto">
+                          {osd.items.length} mục VT
+                        </div>
                       </td>
 
                       {/* Biên bản PDF đính kèm */}
-                      <td className="p-3 text-center">
+                      <td
+                        className="p-3 text-center"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                        }}
+                      >
                         {osd.pdfAttachment ? (
-                          <div className="flex flex-col items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenPdf(osd.pdfAttachment, osd.id)}
-                              disabled={loadingPdfId === osd.id}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg border border-rose-200 text-[11px] font-semibold transition disabled:opacity-60"
-                              title={osd.pdfAttachment.fileName}
-                            >
-                              {loadingPdfId === osd.id ? (
-                                <Loader2 className="w-3.5 h-3.5 text-rose-600 animate-spin" />
-                              ) : (
-                                <Paperclip className="w-3.5 h-3.5 text-rose-600" />
-                              )}
-                              <span className="max-w-[80px] truncate">PDF</span>
-                              <Eye className="w-3 h-3 ml-0.5" />
-                            </button>
-                            <span className="text-[9px] text-slate-400">
-                              {Math.round(osd.pdfAttachment.fileSize / 1024)} KB
-                            </span>
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenPdf(osd.pdfAttachment, osd.id)}
+                            disabled={loadingPdfId === osd.id}
+                            className="inline-flex items-center gap-1 px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg text-[11px] font-semibold transition disabled:opacity-60 whitespace-nowrap"
+                            title={`${osd.pdfAttachment.fileName} (${Math.round(osd.pdfAttachment.fileSize / 1024)} KB)`}
+                          >
+                            {loadingPdfId === osd.id ? (
+                              <Loader2 className="w-3.5 h-3.5 text-rose-600 animate-spin" />
+                            ) : (
+                              <Paperclip className="w-3.5 h-3.5 text-rose-600" />
+                            )}
+                            <span>PDF</span>
+                          </button>
                         ) : (
-                          <span className="text-slate-400 text-[11px] italic">Chưa đính kèm</span>
+                          <span className="text-slate-300 text-[11px]">—</span>
                         )}
                       </td>
 
-                      {/* Hai check box "Mở" và "Đóng" người sử dụng tick thủ công trực tiếp */}
-                      <td className="p-3 text-center">
-                        <div className="inline-flex items-center gap-2 p-1 bg-slate-100 rounded-xl border border-slate-200">
-                          {/* Checkbox Mở */}
+                      {/* Hai checkbox "Mở" và "Đóng" tick thủ công trực tiếp */}
+                      <td
+                        className="p-3 text-center"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                        }}
+                      >
+                        <div className="inline-flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg border border-slate-200/80">
                           <label
-                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer select-none transition ${
+                            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold cursor-pointer select-none transition whitespace-nowrap ${
                               osd.status === 'open'
-                                ? 'bg-amber-400 text-amber-950 shadow-sm ring-1 ring-amber-500'
+                                ? 'bg-amber-400 text-amber-950 shadow-xs'
                                 : 'bg-white text-slate-600 hover:bg-slate-50'
                             }`}
                             title="Tick chọn Mở khi chưa xử lý hoàn thành OSD"
@@ -1290,16 +1414,15 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
                               type="checkbox"
                               checked={osd.status === 'open'}
                               onChange={() => handleToggleStatus(osd.id, 'open')}
-                              className="w-3.5 h-3.5 rounded text-amber-600 focus:ring-amber-500 cursor-pointer"
+                              className="w-3 h-3 rounded text-amber-600 focus:ring-amber-500 cursor-pointer"
                             />
                             <span>Mở</span>
                           </label>
 
-                          {/* Checkbox Đóng */}
                           <label
-                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer select-none transition ${
+                            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold cursor-pointer select-none transition whitespace-nowrap ${
                               osd.status === 'closed'
-                                ? 'bg-emerald-600 text-white shadow-sm ring-1 ring-emerald-700'
+                                ? 'bg-emerald-600 text-white shadow-xs'
                                 : 'bg-white text-slate-600 hover:bg-slate-50'
                             }`}
                             title="Tick chọn Đóng khi đã xử lý hoàn thành OSD"
@@ -1308,39 +1431,44 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
                               type="checkbox"
                               checked={osd.status === 'closed'}
                               onChange={() => handleToggleStatus(osd.id, 'closed')}
-                              className="w-3.5 h-3.5 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                              className="w-3 h-3 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer"
                             />
                             <span>Đóng</span>
                           </label>
                         </div>
                       </td>
 
-                      {/* Thao tác */}
-                      <td className="p-3 text-center">
+                      {/* Thao tác thu gọn */}
+                      <td
+                        className="p-2.5"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                        }}
+                      >
                         <div className="flex items-center justify-center gap-1">
                           <button
                             type="button"
                             onClick={() => setViewingOsd(osd)}
-                            className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition"
-                            title="Xem chi tiết biên bản hiện trường OSD"
+                            className="p-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 transition"
+                            title="Xem chi tiết biên bản OSD"
                           >
-                            <Eye className="w-4 h-4" />
+                            <Eye className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
                             onClick={() => openEditModal(osd)}
-                            className="p-1.5 text-amber-600 hover:bg-amber-50 rounded-lg transition"
+                            className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 transition"
                             title="Chỉnh sửa biên bản OSD"
                           >
-                            <Pencil className="w-4 h-4" />
+                            <Pencil className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
                             onClick={() => setOsdToDelete(osd)}
-                            className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg transition"
+                            className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 transition"
                             title="Xóa biên bản OSD"
                           >
-                            <Trash2 className="w-4 h-4" />
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
                       </td>
@@ -1357,7 +1485,10 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
           totalItems={filteredOsdList.length}
           pageSize={pageSize}
           onPageChange={setCurrentPage}
-          onPageSizeChange={setPageSize}
+          onPageSizeChange={(size) => {
+            setPageSize(size);
+            setCurrentPage(1);
+          }}
           pageSizeOptions={[25, 50, 100]}
           itemLabel="biên bản OSD"
           sticky
