@@ -233,6 +233,7 @@ describe('mgmerGenerator', () => {
       preset: 'mgmer'
     });
     assert.match(css, /size:\s*A4 landscape/);
+    assert.match(css, /@top-center\s*\{\s*content:\s*"";\s*\}/);
     assert.match(css, /"Page " counter\(page\) " of " counter\(pages\)/);
   });
 });

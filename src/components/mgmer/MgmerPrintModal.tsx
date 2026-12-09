@@ -115,7 +115,7 @@ export function exportMgmerToExcel(
     ]);
   });
 
-  rows.push(['Total', 'Total', '', '', '', '', Number(totalQty.toFixed(2)), '0.00', '']);
+  rows.push(['Total', 'Total', '', '', '', '', Number(totalQty.toFixed(2)), '', '']);
   rows.push([`Ghi chú/ Remark: ${overrides.remarkText ?? record.notes ?? ''}`]);
 
   const ws = XLSX.utils.aoa_to_sheet(rows);
@@ -190,7 +190,29 @@ export const MgmerPrintModal: React.FC<MgmerPrintModalProps> = ({
       bottomMargin: '12mm',
       preset: 'mgmer'
     });
+
+    let savedTitle: string | null = null;
+    const handleBeforePrint = () => {
+      if (savedTitle === null) {
+        savedTitle = document.title;
+      }
+      document.title = '\u00A0';
+    };
+    const handleAfterPrint = () => {
+      if (savedTitle !== null) {
+        document.title = savedTitle;
+        savedTitle = null;
+      }
+    };
+    window.addEventListener('beforeprint', handleBeforePrint);
+    window.addEventListener('afterprint', handleAfterPrint);
+
     return () => {
+      window.removeEventListener('beforeprint', handleBeforePrint);
+      window.removeEventListener('afterprint', handleAfterPrint);
+      if (savedTitle !== null) {
+        document.title = savedTitle;
+      }
       setActivePrintFormHeader(null);
     };
   }, [isOpen, record]);
@@ -221,7 +243,18 @@ export const MgmerPrintModal: React.FC<MgmerPrintModalProps> = ({
 
   const handlePrint = () => {
     syncPrintPageMarginStyle(document.title);
+    const prevTitle = document.title;
+    let restored = false;
+    const restoreTitle = () => {
+      if (restored) return;
+      restored = true;
+      document.title = prevTitle;
+      window.removeEventListener('afterprint', restoreTitle);
+    };
+    document.title = '\u00A0';
+    window.addEventListener('afterprint', restoreTitle);
     window.print();
+    window.setTimeout(restoreTitle, 300);
   };
 
   const handleExportExcel = () => {
@@ -616,9 +649,7 @@ export const MgmerPrintModal: React.FC<MgmerPrintModalProps> = ({
                     <td className="border border-black px-1 py-1.5 text-center font-bold align-middle tabular-nums">
                       {formatMgmerQty(totalQty)}
                     </td>
-                    <td className="border border-black px-1 py-1.5 text-center font-bold align-middle tabular-nums">
-                      0.00
-                    </td>
+                    <td className="border border-black px-1 py-1.5 text-center font-bold align-middle" />
                     <td className="border border-black px-1.5 py-1.5 text-center align-middle" />
                   </tr>
                 </tfoot>

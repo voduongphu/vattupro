@@ -69,11 +69,11 @@ export function buildPrintPageMarginCss(options: PrintPageMarginOptions = {}): s
     return `@page {
   size: ${pageSize};
   margin: ${firstTopMargin} ${hMargin} ${bottomMargin} ${hMargin};
-  @top-left { content: none; }
-  @top-center { content: none; }
-  @top-right { content: none; }
-  @bottom-left { content: none; }
-  @bottom-right { content: none; }
+  @top-left { content: ""; }
+  @top-center { content: ""; }
+  @top-right { content: ""; }
+  @bottom-left { content: ""; }
+  @bottom-right { content: ""; }
   @bottom-center {
     content: "Page " counter(page) " of " counter(pages);
     font-family: "Times New Roman", Times, serif;

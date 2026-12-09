@@ -58,7 +58,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'mgmer',
       label: t('navMgmer'),
       icon: FileCheck2,
-      meta: 'LP1'
+      meta: null
     },
     {
       id: 'osd',
