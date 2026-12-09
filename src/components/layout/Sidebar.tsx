@@ -15,6 +15,7 @@ import {
   Boxes,
   LogOut,
   FileWarning,
+  FileCheck2,
   BookOpen
 } from 'lucide-react';
 
@@ -52,6 +53,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: t('navOutbound'),
       icon: ArrowUpRight,
       meta: 'Excel'
+    },
+    {
+      id: 'mgmer',
+      label: t('navMgmer'),
+      icon: FileCheck2,
+      meta: 'LP1'
     },
     {
       id: 'osd',

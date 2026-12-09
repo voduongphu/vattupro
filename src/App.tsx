@@ -12,6 +12,7 @@ import { Sidebar } from './components/layout/Sidebar';
 import { DashboardOverview } from './components/dashboard/DashboardOverview';
 import { InboundManager } from './components/inbound/InboundManager';
 import { OutboundManager } from './components/outbound/OutboundManager';
+import { MgmerManager } from './components/mgmer/MgmerManager';
 import { OsdManager } from './components/osd/OsdManager';
 import { InventoryReport } from './components/reports/InventoryReport';
 import { WarehouseManager } from './components/warehouses/WarehouseManager';
@@ -33,6 +34,7 @@ import {
   LayoutDashboard,
   ArrowDownLeft,
   ArrowUpRight,
+  FileCheck2,
   FileWarning,
   BarChart3,
   Warehouse,
@@ -65,6 +67,7 @@ const MainLayout: React.FC = () => {
     { id: 'dashboard', label: t('quickTabDashboard'), icon: LayoutDashboard },
     { id: 'inbound', label: t('quickTabInbound'), icon: ArrowDownLeft },
     { id: 'outbound', label: t('quickTabOutbound'), icon: ArrowUpRight },
+    { id: 'mgmer', label: t('quickTabMgmer'), icon: FileCheck2 },
     { id: 'osd', label: t('quickTabOsd'), icon: FileWarning },
     { id: 'report', label: t('quickTabReport'), icon: BarChart3 },
     { id: 'warehouses', label: t('quickTabWarehouses'), icon: Warehouse },
@@ -265,6 +268,8 @@ const MainLayout: React.FC = () => {
             }
           />
         );
+      case 'mgmer':
+        return <MgmerManager />;
       case 'osd':
         return (
           <OsdManager

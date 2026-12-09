@@ -14,6 +14,8 @@ export interface PrintFormHeaderConfig {
   firstPageTopMargin?: string;
   /** Top margin on pages 2+ when repeating form header lines (default '21mm') */
   continuationTopMargin?: string;
+  /** Optional specialized page margin preset ('standard' | 'mgmer') */
+  preset?: 'standard' | 'mgmer';
 }
 
 let activePrintFormHeader: PrintFormHeaderConfig | null = null;
@@ -44,6 +46,7 @@ export interface PrintPageMarginOptions {
   bottomMargin?: string;
   firstPageTopMargin?: string;
   continuationTopMargin?: string;
+  preset?: 'standard' | 'mgmer';
 }
 
 /**
@@ -53,8 +56,38 @@ export interface PrintPageMarginOptions {
  *   right-aligned beneath the system title as a clean running header with extra top margin so it never
  *   collides with the repeating table header.
  * - Bottom-left shows the site origin URL and bottom-right shows page numbering (e.g. 1/7).
+ * - When preset === 'mgmer', renders clean A4 Landscape margins with centered "Page X of Y" footer
+ *   matching the official Long Phu 1 MGMER bilingual format.
  */
 export function buildPrintPageMarginCss(options: PrintPageMarginOptions = {}): string {
+  const pageSize = (options.pageSize || 'A4 portrait').trim();
+  const hMargin = (options.horizontalMargin || '12mm').trim();
+  const bottomMargin = (options.bottomMargin || '10mm').trim();
+  const firstTopMargin = (options.firstPageTopMargin || '10mm').trim();
+
+  if (options.preset === 'mgmer') {
+    return `@page {
+  size: ${pageSize};
+  margin: ${firstTopMargin} ${hMargin} ${bottomMargin} ${hMargin};
+  @top-left { content: none; }
+  @top-center { content: none; }
+  @top-right { content: none; }
+  @bottom-left { content: none; }
+  @bottom-right { content: none; }
+  @bottom-center {
+    content: "Page " counter(page) " of " counter(pages);
+    font-family: "Times New Roman", Times, serif;
+    font-size: 9pt;
+    font-weight: 400;
+    color: #000000;
+    vertical-align: top;
+    padding-top: 2mm;
+    text-align: center;
+    white-space: nowrap;
+  }
+}`;
+  }
+
   const safeTitle = escapeCssString(
     (options.title || DEFAULT_PRINT_TITLE).trim() || DEFAULT_PRINT_TITLE
   );
@@ -65,10 +98,6 @@ export function buildPrintPageMarginCss(options: PrintPageMarginOptions = {}): s
     .map((line) => escapeCssString(String(line || '').trim()))
     .filter(Boolean);
 
-  const pageSize = (options.pageSize || 'A4 portrait').trim();
-  const hMargin = (options.horizontalMargin || '12mm').trim();
-  const bottomMargin = (options.bottomMargin || '10mm').trim();
-  const firstTopMargin = (options.firstPageTopMargin || '10mm').trim();
   const continuationTopMargin = (options.continuationTopMargin || '21mm').trim();
 
   const bottomLeftContent = safeOrigin ? `"${safeOrigin}"` : 'none';
@@ -196,6 +225,7 @@ export function syncPrintPageMarginStyle(title?: string): void {
     horizontalMargin: activePrintFormHeader?.horizontalMargin,
     bottomMargin: activePrintFormHeader?.bottomMargin,
     firstPageTopMargin: activePrintFormHeader?.firstPageTopMargin,
-    continuationTopMargin: activePrintFormHeader?.continuationTopMargin
+    continuationTopMargin: activePrintFormHeader?.continuationTopMargin,
+    preset: activePrintFormHeader?.preset
   });
 }

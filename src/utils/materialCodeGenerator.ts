@@ -1,4 +1,4 @@
-import type { Warehouse } from '../types/inventory';
+import type { Warehouse } from '../types/inventory.ts';
 
 export type WarehouseCodeSource = Pick<Warehouse, 'code' | 'shortCode' | 'name'>;
 

@@ -102,19 +102,28 @@ async function startServer() {
     });
   });
 
+  const currentDir =
+    typeof import.meta.dirname === 'string'
+      ? import.meta.dirname
+      : path.dirname(new URL(import.meta.url).pathname);
   const distCandidates = [
     path.join(process.cwd(), 'dist'),
-    path.resolve(import.meta.dirname || process.cwd(), 'dist')
+    path.resolve(currentDir, 'dist')
   ];
   const distPath =
     distCandidates.find((dir) => fs.existsSync(path.join(dir, 'index.html'))) || distCandidates[0];
   const hasBuiltDist = fs.existsSync(path.join(distPath, 'index.html'));
-  const isCloudRun = Boolean(process.env.K_SERVICE || process.env.K_REVISION || process.env.CLOUD_RUN_JOB);
+  const isCloudRun = Boolean(
+    process.env.K_SERVICE ||
+      process.env.K_REVISION ||
+      process.env.CLOUD_RUN_JOB ||
+      process.env.GOOGLE_CLOUD_PROJECT
+  );
 
   const isDev =
     !isCloudRun &&
-    (process.env.DEV_SERVER === 'true' ||
-      (process.env.NODE_ENV !== 'production' && !hasBuiltDist));
+    process.env.NODE_ENV !== 'production' &&
+    (process.env.DEV_SERVER === 'true' || !hasBuiltDist);
 
   httpServer.on('upgrade', (req, socket, head) => {
     const pathname = (req.url || '').split('?')[0];
