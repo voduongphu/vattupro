@@ -83,7 +83,6 @@ export type ReceiptSortField =
   | 'code'
   | 'deliverer'
   | 'warehouse'
-  | 'items'
   | 'quantity'
   | 'weight';
 export type SortOrder = 'asc' | 'desc';
@@ -2287,8 +2286,6 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
         cmp = delA.localeCompare(delB, 'vi');
       } else if (sortField === 'warehouse') {
         cmp = (a.warehouseName || '').localeCompare(b.warehouseName || '', 'vi');
-      } else if (sortField === 'items') {
-        cmp = a.items.length - b.items.length;
       } else if (sortField === 'quantity') {
         cmp = sumInboundItems(a.items).totalQuantity - sumInboundItems(b.items).totalQuantity;
       } else if (sortField === 'weight') {
@@ -3047,16 +3044,6 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
                   </button>
                 </th>
                 <th className="p-3">Nội Dung / Lô Hàng</th>
-                <th className="p-3 text-center">
-                  <button
-                    type="button"
-                    onClick={() => toggleSort('items')}
-                    className="inline-flex items-center gap-1 hover:text-slate-900 whitespace-nowrap"
-                  >
-                    <span>Số Dòng VT</span>
-                    {renderSortIcon('items')}
-                  </button>
-                </th>
                 <th className="p-3 text-right">
                   <button
                     type="button"
@@ -3083,7 +3070,7 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
             <tbody className="divide-y divide-slate-100">
               {pagedReceipts.length === 0 ? (
                 <tr>
-                  <td colSpan={isAdmin ? 11 : 10} className="p-10 text-center">
+                  <td colSpan={isAdmin ? 10 : 9} className="p-10 text-center">
                     <div className="max-w-md mx-auto space-y-2">
                       <ArrowDownLeft className="w-9 h-9 text-slate-300 mx-auto" />
                       <div className="font-bold text-slate-700 text-sm">
@@ -3188,9 +3175,6 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
                             </span>
                           )}
                         </div>
-                      </td>
-                      <td className="p-3 text-center font-mono font-semibold text-slate-700 tabular-nums">
-                        {r.items.length.toLocaleString('vi-VN')}
                       </td>
                       <td className="p-3 text-right font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
                         {rowSums.totalQuantity.toLocaleString('vi-VN')}

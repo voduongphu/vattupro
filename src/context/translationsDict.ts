@@ -1080,6 +1080,7 @@ export const COMPREHENSIVE_UI_PHRASES_EN: Record<string, string> = {
   'phiếu': 'vouchers',
   'phiếu nhập': 'inbound receipts',
   'phiếu xuất': 'outbound issues',
+  'phiếu MGMER': 'MGMER vouchers',
   'phiếu nhập kho': 'this inbound receipt',
   'phiếu xuất kho': 'this outbound issue',
   'danh sách phiếu nhập kho': 'these selected inbound receipts',

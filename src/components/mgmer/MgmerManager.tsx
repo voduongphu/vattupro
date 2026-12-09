@@ -733,6 +733,9 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
             setPageSize(size);
             setCurrentPage(1);
           }}
+          pageSizeOptions={[25, 50, 100]}
+          itemLabel="phiếu MGMER"
+          sticky
         />
       </div>
 
@@ -950,20 +953,23 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
                       </tbody>
                     </table>
                   </div>
-
-                  <PaginationBar
-                    currentPage={safeDetailPage}
-                    totalItems={filteredDetailItems.length}
-                    pageSize={detailPageSize}
-                    onPageChange={setDetailPage}
-                    onPageSizeChange={(size) => {
-                      setDetailPageSize(size);
-                      setDetailPage(1);
-                    }}
-                  />
                 </div>
               </div>
             </div>
+
+            <PaginationBar
+              currentPage={safeDetailPage}
+              totalItems={filteredDetailItems.length}
+              pageSize={detailPageSize}
+              onPageChange={setDetailPage}
+              onPageSizeChange={(size) => {
+                setDetailPageSize(size);
+                setDetailPage(1);
+              }}
+              pageSizeOptions={[50, 100, 200]}
+              itemLabel="mục hàng"
+              className="shrink-0 bg-slate-50 border-t border-slate-200 shadow-[0_-4px_12px_-4px_rgba(15,23,42,0.08)]"
+            />
           </div>
         </div>
       )}

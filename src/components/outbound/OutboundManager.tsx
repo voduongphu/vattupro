@@ -101,7 +101,6 @@ export type ReceiptSortField =
   | 'pyc'
   | 'recipient'
   | 'warehouse'
-  | 'items'
   | 'quantity'
   | 'weight';
 export type SortOrder = 'asc' | 'desc';
@@ -2231,8 +2230,6 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
         cmp = recA.localeCompare(recB, 'vi');
       } else if (sortField === 'warehouse') {
         cmp = (a.warehouseName || '').localeCompare(b.warehouseName || '', 'vi');
-      } else if (sortField === 'items') {
-        cmp = a.items.length - b.items.length;
       } else if (sortField === 'quantity') {
         cmp = sumOutboundItems(a.items).totalQuantity - sumOutboundItems(b.items).totalQuantity;
       } else if (sortField === 'weight') {
@@ -2994,16 +2991,6 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                     {renderSortIcon('warehouse')}
                   </button>
                 </th>
-                <th className="p-3 text-center">
-                  <button
-                    type="button"
-                    onClick={() => toggleSort('items')}
-                    className="inline-flex items-center gap-1 hover:text-slate-900 whitespace-nowrap"
-                  >
-                    <span>Số Dòng VT</span>
-                    {renderSortIcon('items')}
-                  </button>
-                </th>
                 <th className="p-3 text-right">
                   <button
                     type="button"
@@ -3030,7 +3017,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
             <tbody className="divide-y divide-slate-100">
               {pagedReceipts.length === 0 ? (
                 <tr>
-                  <td colSpan={isAdmin ? 11 : 10} className="p-10 text-center">
+                  <td colSpan={isAdmin ? 10 : 9} className="p-10 text-center">
                     <div className="max-w-md mx-auto space-y-2">
                       <ArrowUpRight className="w-9 h-9 text-slate-300 mx-auto" />
                       <div className="font-bold text-slate-700 text-sm">
@@ -3124,9 +3111,6 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                             {r.departmentName}
                           </div>
                         )}
-                      </td>
-                      <td className="p-3 text-center font-mono font-semibold text-slate-700 tabular-nums">
-                        {r.items.length.toLocaleString('vi-VN')}
                       </td>
                       <td className="p-3 text-right font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
                         {rowSums.totalQuantity.toLocaleString('vi-VN')}
