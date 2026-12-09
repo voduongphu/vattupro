@@ -3,11 +3,23 @@ import express from 'express';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { normUserKey } from './src/utils/additiveMerge.ts';
 import { createSyncBackend } from './src/server/syncBackend.ts';
 
-const PORT = Number(process.env.PORT) || 3000;
+function resolveServerPort(): number {
+  const portArgIdx = process.argv.indexOf('--port');
+  if (portArgIdx !== -1 && process.argv[portArgIdx + 1]) {
+    const cliPort = Number(process.argv[portArgIdx + 1]);
+    if (Number.isFinite(cliPort) && cliPort > 0) return cliPort;
+  }
+  const envPort = Number(process.env.PORT);
+  if (Number.isFinite(envPort) && envPort > 0) return envPort;
+  return 3000;
+}
+
+const PORT = resolveServerPort();
 
 async function startServer() {
   const wss = new WebSocketServer({ noServer: true });
@@ -105,7 +117,7 @@ async function startServer() {
   const currentDir =
     typeof import.meta.dirname === 'string'
       ? import.meta.dirname
-      : path.dirname(new URL(import.meta.url).pathname);
+      : path.dirname(fileURLToPath(import.meta.url));
   const distCandidates = [
     path.join(process.cwd(), 'dist'),
     path.resolve(currentDir, 'dist')
@@ -121,9 +133,8 @@ async function startServer() {
   );
 
   const isDev =
-    !isCloudRun &&
-    process.env.NODE_ENV !== 'production' &&
-    (process.env.DEV_SERVER === 'true' || !hasBuiltDist);
+    process.env.DEV_SERVER === 'true' ||
+    (!isCloudRun && process.env.NODE_ENV !== 'production' && !hasBuiltDist);
 
   httpServer.on('upgrade', (req, socket, head) => {
     const pathname = (req.url || '').split('?')[0];
@@ -157,7 +168,11 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
       const indexHtml = path.join(distPath, 'index.html');
       if (fs.existsSync(indexHtml)) {
         res.sendFile(indexHtml);
