@@ -14,6 +14,10 @@ import {
   MGMER_DEFAULT_PROJECT_TITLE,
   MGMER_DEFAULT_LOCATION_VI,
   MGMER_DEFAULT_LOCATION_EN,
+  MGMER_DEFAULT_SIGNER_SUBCONTRACTOR,
+  MGMER_DEFAULT_SIGNER_CONSORTIUM,
+  MGMER_DEFAULT_SIGNER_PTSC_LP,
+  MGMER_DEFAULT_SIGNER_OWNER,
   formatMgmerBilingualDate
 } from '../../utils/mgmerGenerator';
 import { roundQty } from '../../utils/additiveMerge';
@@ -153,10 +157,10 @@ export const MgmerPrintModal: React.FC<MgmerPrintModalProps> = ({
   const [customDeliveringVi, setCustomDeliveringVi] = useState('');
   const [customDeliveringEn, setCustomDeliveringEn] = useState('');
   const [customRemark, setCustomRemark] = useState('');
-  const [signerSubcontractor, setSignerSubcontractor] = useState('Lê Văn Hên');
-  const [signerConsortium, setSignerConsortium] = useState('Nguyễn Thành Phương');
-  const [signerPtscLp, setSignerPtscLp] = useState('Phan Đăng Khoa');
-  const [signerOwner, setSignerOwner] = useState('');
+  const [signerSubcontractor, setSignerSubcontractor] = useState(MGMER_DEFAULT_SIGNER_SUBCONTRACTOR);
+  const [signerConsortium, setSignerConsortium] = useState(MGMER_DEFAULT_SIGNER_CONSORTIUM);
+  const [signerPtscLp, setSignerPtscLp] = useState(MGMER_DEFAULT_SIGNER_PTSC_LP);
+  const [signerOwner, setSignerOwner] = useState(MGMER_DEFAULT_SIGNER_OWNER);
 
   useEffect(() => {
     setPage(1);
@@ -170,10 +174,26 @@ export const MgmerPrintModal: React.FC<MgmerPrintModalProps> = ({
     setCustomDeliveringVi(record.deliveringPartyVi);
     setCustomDeliveringEn(record.deliveringPartyEn);
     setCustomRemark(record.notes || '');
-    setSignerSubcontractor('Lê Văn Hên');
-    setSignerConsortium('Nguyễn Thành Phương');
-    setSignerPtscLp('Phan Đăng Khoa');
-    setSignerOwner('');
+    setSignerSubcontractor(
+      record.signerSubcontractor !== undefined
+        ? record.signerSubcontractor
+        : MGMER_DEFAULT_SIGNER_SUBCONTRACTOR
+    );
+    setSignerConsortium(
+      record.signerConsortium !== undefined
+        ? record.signerConsortium
+        : MGMER_DEFAULT_SIGNER_CONSORTIUM
+    );
+    setSignerPtscLp(
+      record.signerPtscLp !== undefined
+        ? record.signerPtscLp
+        : MGMER_DEFAULT_SIGNER_PTSC_LP
+    );
+    setSignerOwner(
+      record.signerOwner !== undefined
+        ? record.signerOwner
+        : MGMER_DEFAULT_SIGNER_OWNER
+    );
   }, [record, isOpen]);
 
   // Configure A4 Landscape print margins & centered "Page X of Y" footer matching the official PDF

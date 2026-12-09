@@ -338,7 +338,7 @@ function verifyBlueprintAndRulesStructuralIntegrity() {
 
   // 2. Every path in firebase-blueprint.json must be present in firestore.rules
   const firestorePaths = Object.keys(blueprint.firestore || {});
-  assert.equal(firestorePaths.length, 17, 'All 17 Firestore paths must be documented in blueprint');
+  assert.equal(firestorePaths.length, 20, 'All 20 Firestore paths must be documented in blueprint');
 
   const leafSegments = [
     'match /admins/{adminUid}',
@@ -357,7 +357,10 @@ function verifyBlueprintAndRulesStructuralIntegrity() {
     'match /outboundItems/{chunkDocId}',
     'match /sessions/{sessionDocId}',
     'match /loginHistory/{historyUid}',
-    'match /userPreferences/{prefDocId}'
+    'match /userPreferences/{prefDocId}',
+    'match /mgmerIndex/{chunkId}',
+    'match /mgmerOverrides/{overrideDocId}',
+    'match /mgmerOverrideItems/{chunkDocId}'
   ];
   for (const seg of leafSegments) {
     assert.ok(rules.includes(seg), `Missing match block in firestore.rules: ${seg}`);
@@ -370,7 +373,7 @@ function verifyBlueprintAndRulesStructuralIntegrity() {
 
   // 4. Explicit `allow update:` blocks must enforce field schema & immutability
   const updateBlocks = rules.split('allow update:').slice(1);
-  assert.ok(updateBlocks.length >= 17, 'All documented collections must define explicit allow update rules');
+  assert.ok(updateBlocks.length >= 20, 'All documented collections must define explicit allow update rules');
   for (let i = 0; i < updateBlocks.length; i++) {
     const deleteIdx = updateBlocks[i].indexOf('allow delete:');
     const snippet = deleteIdx > 0 ? updateBlocks[i].slice(0, deleteIdx) : updateBlocks[i].slice(0, 800);
@@ -436,6 +439,93 @@ function evaluateUserPreferencesSecurity() {
   );
 }
 
+function evaluateMgmerOverridesSecurity() {
+  const headerKeys = [
+    'workspaceId',
+    'overrideDocId',
+    'pycGroupKey',
+    'mgmerCode',
+    'referencePyc',
+    'system',
+    'date',
+    'receivingParty',
+    'deliveringPartyVi',
+    'deliveringPartyEn',
+    'notes',
+    'signerSubcontractor',
+    'signerConsortium',
+    'signerPtscLp',
+    'signerOwner',
+    'deleted',
+    'itemCount',
+    'chunkCount',
+    'appUpdatedAt',
+    'lastEditedBy',
+    'lastEditedAt',
+    'updatedByUid',
+    'createdAt',
+    'updatedAt'
+  ];
+  const baseHeader = {
+    workspaceId: 'vtp_main',
+    overrideDocId: 'mgmer_lp1_cds_0001',
+    pycGroupKey: 'LP1-T08-CDS-MR-0001',
+    mgmerCode: 'LP1-PTSC08-CDS-MGMER-0001',
+    referencePyc: 'LP1-T08-CDS-MR-0001',
+    system: 'CDS',
+    date: '2026-03-15',
+    receivingParty: 'T08 PTSC-TCC Consortium',
+    deliveringPartyVi: 'Ban QLDA ĐLDK Long Phú 1 (LP1PP) và PTSC Long Phú',
+    deliveringPartyEn: 'Long Phu 1 Management Board (LP1PP) and PTSC Long Phu',
+    notes: 'Đã nghiệm thu thực tế',
+    signerSubcontractor: 'Lê Văn Hên',
+    signerConsortium: 'Nguyễn Thành Phương',
+    signerPtscLp: 'Phan Đăng Khoa',
+    signerOwner: '',
+    deleted: false,
+    itemCount: 3,
+    chunkCount: 1,
+    appUpdatedAt: 1796000000000,
+    lastEditedBy: 'Võ Dương Phú',
+    lastEditedAt: '2026-03-15T10:00:00.000Z',
+    updatedByUid: 'uid_admin',
+    createdAt: REQUEST_TIME,
+    updatedAt: REQUEST_TIME
+  };
+  assert.equal(hasExactKeys(baseHeader, headerKeys), true, 'Valid MgmerOverrideHeader must have exact keys');
+  assert.equal(
+    hasExactKeys({ ...baseHeader, shadowField: true }, headerKeys),
+    false,
+    'MgmerOverrideHeader with ghost field MUST be rejected'
+  );
+  assert.equal(
+    affectedKeysOnly(baseHeader, { ...baseHeader, pycGroupKey: 'HIJACKED' }, [
+      'mgmerCode',
+      'referencePyc',
+      'system',
+      'date',
+      'receivingParty',
+      'deliveringPartyVi',
+      'deliveringPartyEn',
+      'notes',
+      'signerSubcontractor',
+      'signerConsortium',
+      'signerPtscLp',
+      'signerOwner',
+      'deleted',
+      'itemCount',
+      'chunkCount',
+      'appUpdatedAt',
+      'lastEditedBy',
+      'lastEditedAt',
+      'updatedByUid',
+      'updatedAt'
+    ]),
+    false,
+    'Mutating immutable pycGroupKey on MgmerOverrideHeader MUST be rejected'
+  );
+}
+
 function main() {
   verifyBlueprintAndRulesStructuralIntegrity();
   evaluateDirtyDozen({
@@ -446,7 +536,8 @@ function main() {
     outboundReceipts: new Set()
   });
   evaluateUserPreferencesSecurity();
-  console.log('ALL 17 COLLECTION INTEGRITY CHECKS + USER PREFERENCES + 12 DIRTY DOZEN SECURITY TESTS PASSED.');
+  evaluateMgmerOverridesSecurity();
+  console.log('ALL 20 COLLECTION INTEGRITY CHECKS + USER PREFERENCES + MGMER OVERRIDES + 12 DIRTY DOZEN SECURITY TESTS PASSED.');
 }
 
 main();

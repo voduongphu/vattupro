@@ -7,7 +7,10 @@ import {
   extractSystemFromPyc,
   isLongPhu1Warehouse,
   generateMgmerRecords,
-  formatMgmerBilingualDate
+  formatMgmerBilingualDate,
+  applyMgmerOverrides,
+  mergeMgmerOverridesMap,
+  type MgmerOverride
 } from './mgmerGenerator.ts';
 import { buildPrintPageMarginCss } from './printPageHeaders.ts';
 
@@ -246,5 +249,144 @@ describe('mgmerGenerator', () => {
     assert.match(css, /size:\s*A4 landscape/);
     assert.match(css, /@top-center\s*\{\s*content:\s*"";\s*\}/);
     assert.match(css, /"Page " counter\(page\) " of " counter\(pages\)/);
+  });
+
+  it('applies admin MGMER overrides cleanly and reverts on deleted tombstone', () => {
+    const outbounds: OutboundReceipt[] = [
+      makeOutbound({
+        id: 'ok-1',
+        issueCode: 'PX-LP-2026-0301',
+        issueDate: '2026-10-06',
+        requestNo: 'LP1-T08-CDS-MR-0005'
+      })
+    ];
+    const baseRecords = generateMgmerRecords({ outbounds, warehouses: SAMPLE_WAREHOUSES });
+    assert.equal(baseRecords.length, 1);
+    const key = baseRecords[0].pycGroupKey;
+
+    const override: MgmerOverride = {
+      pycGroupKey: key,
+      mgmerCode: 'LP1-PTSC08-CDS-MGMER-0005-REV1',
+      date: '2026-10-10',
+      referencePyc: 'LP1-T08-CDS-MR-0005 (Rev 1)',
+      system: 'CDS-REV',
+      receivingParty: 'Công ty Cổ phần Dịch vụ Kỹ thuật PTSC (Đội lắp máy)',
+      deliveringPartyVi: 'Chi nhánh Tổng Công ty PTSC - Long Phú',
+      deliveringPartyEn: 'PTSC Branch - Long Phu',
+      notes: 'Cập nhật theo biên bản thực tế tại công trường',
+      signerSubcontractor: 'Nguyễn Văn A',
+      signerConsortium: 'Trần Văn B',
+      signerPtscLp: 'Lê Văn C',
+      signerOwner: 'Phạm Văn D',
+      items: [
+        {
+          id: 'ov-1',
+          drawingNo: 'DWG-NEW-01',
+          materialCode: 'MAT-01',
+          materialName: 'Updated Valve Assembly',
+          packageNo: 'PK-99',
+          unit: 'Set',
+          quantity: 12,
+          weightKg: 120,
+          quality: '100% đạt yêu cầu',
+          remark: 'Thực xuất đợt 1',
+          sourceIssueCode: 'PX-LP-2026-0301'
+        },
+        {
+          id: 'ov-2',
+          drawingNo: 'DWG-NEW-02',
+          materialCode: 'MAT-02',
+          materialName: 'Gasket Kit',
+          packageNo: 'PK-99',
+          unit: 'Pcs',
+          quantity: 8,
+          weightKg: 15,
+          quality: 'Mới 100%',
+          remark: '',
+          sourceIssueCode: 'PX-LP-2026-0301'
+        }
+      ],
+      lastEditedBy: 'Admin Phú',
+      lastEditedAt: '2026-10-10T09:00:00Z',
+      updatedAt: 1791622800000
+    };
+
+    const applied = applyMgmerOverrides(baseRecords, { [key]: override });
+    assert.equal(applied.length, 1);
+    assert.equal(applied[0].isEdited, true);
+    assert.equal(applied[0].mgmerCode, 'LP1-PTSC08-CDS-MGMER-0005-REV1');
+    assert.equal(applied[0].date, '2026-10-10');
+    assert.equal(applied[0].system, 'CDS-REV');
+    assert.equal(applied[0].signerSubcontractor, 'Nguyễn Văn A');
+    assert.equal(applied[0].signerOwner, 'Phạm Văn D');
+    assert.equal(applied[0].items.length, 2);
+    assert.equal(applied[0].totalQuantity, 20);
+    assert.equal(applied[0].totalWeightKg, 135);
+    assert.equal(applied[0].lastEditedBy, 'Admin Phú');
+
+    // Reset tombstone reverts to auto-generated outbound data
+    const resetApplied = applyMgmerOverrides(baseRecords, {
+      [key]: { ...override, deleted: true, updatedAt: 1791622900000 }
+    });
+    assert.equal(resetApplied[0].isEdited, undefined);
+    assert.equal(resetApplied[0].mgmerCode, baseRecords[0].mgmerCode);
+    assert.equal(resetApplied[0].totalQuantity, baseRecords[0].totalQuantity);
+    assert.equal(resetApplied[0].items.length, baseRecords[0].items.length);
+  });
+
+  it('merges local and remote MGMER overrides using last-write-wins updatedAt', () => {
+    const baseTemplate: Omit<MgmerOverride, 'pycGroupKey' | 'mgmerCode' | 'lastEditedBy' | 'lastEditedAt' | 'updatedAt'> = {
+      referencePyc: 'LP1-T08-CDS-MR-0001',
+      system: 'CDS',
+      date: '2026-10-01',
+      receivingParty: 'T08 PTSC-TCC Consortium',
+      deliveringPartyVi: 'LP1PP',
+      deliveringPartyEn: 'LP1PP',
+      notes: '',
+      signerSubcontractor: 'A',
+      signerConsortium: 'B',
+      signerPtscLp: 'C',
+      signerOwner: '',
+      items: []
+    };
+    const older: MgmerOverride = {
+      ...baseTemplate,
+      pycGroupKey: 'LP1-T08-CDS-MR-0001',
+      mgmerCode: 'OLD',
+      lastEditedBy: 'Admin A',
+      lastEditedAt: '2026-10-01T00:00:00Z',
+      updatedAt: 1000
+    };
+    const newer: MgmerOverride = {
+      ...baseTemplate,
+      pycGroupKey: 'LP1-T08-CDS-MR-0001',
+      mgmerCode: 'NEW',
+      lastEditedBy: 'Admin B',
+      lastEditedAt: '2026-10-02T00:00:00Z',
+      updatedAt: 2000
+    };
+    const other: MgmerOverride = {
+      ...baseTemplate,
+      pycGroupKey: 'LP1-T08-DUCT-MR-0002',
+      mgmerCode: 'OTHER',
+      lastEditedBy: 'Admin B',
+      lastEditedAt: '2026-10-02T00:00:00Z',
+      updatedAt: 1500
+    };
+
+    const merged1 = mergeMgmerOverridesMap(
+      { [older.pycGroupKey]: older },
+      { [newer.pycGroupKey]: newer, [other.pycGroupKey]: other }
+    );
+    assert.equal(merged1.changed, true);
+    assert.equal(merged1.map['LP1-T08-CDS-MR-0001'].mgmerCode, 'NEW');
+    assert.equal(merged1.map['LP1-T08-DUCT-MR-0002'].mgmerCode, 'OTHER');
+
+    const merged2 = mergeMgmerOverridesMap(
+      { [newer.pycGroupKey]: newer },
+      { [older.pycGroupKey]: older }
+    );
+    assert.equal(merged2.changed, false);
+    assert.equal(merged2.map['LP1-T08-CDS-MR-0001'].mgmerCode, 'NEW');
   });
 });

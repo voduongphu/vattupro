@@ -56,6 +56,11 @@ import type {
   LoginHistoryEntry
 } from '../types/inventory';
 import {
+  type MgmerOverride,
+  type MgmerItemDetail,
+  normalizePycGroupKey
+} from '../utils/mgmerGenerator';
+import {
   normKey,
   normUserKey,
   computeEmailAuthDigest,
@@ -2808,6 +2813,295 @@ async function syncUserPreferenceDoc(
   });
   prefSyncInFlightPromise = p;
   return await p;
+}
+
+// =============================================================================
+// MGMER Admin Overrides Sync (mgmerIndex / mgmerOverrides / mgmerOverrideItems)
+// =============================================================================
+let mgmerPullInFlight: Promise<boolean> | null = null;
+
+interface MgmerIndexSummaryItem {
+  overrideDocId: string;
+  pycGroupKey: string;
+  updatedAt: number;
+  deleted: boolean;
+}
+
+function serializeMgmerItemForCloud(it: MgmerItemDetail, idx: number): Record<string, any> {
+  const rec: Record<string, any> = {
+    id: cleanStr(it.id || `it_${idx}`, 160, `it_${idx}`),
+    drawingNo: cleanStr(it.drawingNo, 300, ''),
+    materialCode: cleanStr(it.materialCode, 200, ''),
+    materialName: cleanStr(it.materialName, 500, ''),
+    packageNo: cleanStr(it.packageNo, 160, ''),
+    unit: cleanStr(it.unit, 64, 'Pcs'),
+    quantity: Number.isFinite(Number(it.quantity)) ? roundQty(Number(it.quantity)) : 0,
+    weightKg: Number.isFinite(Number(it.weightKg))
+      ? Math.round(Number(it.weightKg) * 100) / 100
+      : 0,
+    quality: cleanStr(it.quality, 160, ''),
+    remark: cleanStr(it.remark, 500, ''),
+    sourceIssueCode: cleanStr(it.sourceIssueCode, 160, '')
+  };
+  if (it.batchCode) rec.batchCode = cleanStr(it.batchCode, 160, '');
+  if (it.category) rec.category = cleanStr(it.category, 200, '');
+  return rec;
+}
+
+function deserializeMgmerItemFromCloud(raw: any, idx: number): MgmerItemDetail {
+  const obj = raw && typeof raw === 'object' ? raw : {};
+  return {
+    id: String(obj.id || `mgmer-item-${idx}`),
+    drawingNo: String(obj.drawingNo || ''),
+    materialCode: String(obj.materialCode || ''),
+    materialName: String(obj.materialName || ''),
+    packageNo: String(obj.packageNo || ''),
+    batchCode: obj.batchCode ? String(obj.batchCode) : undefined,
+    unit: String(obj.unit || 'Pcs'),
+    quantity: roundQty(Number(obj.quantity) || 0),
+    weightKg: Math.round((Number(obj.weightKg) || 0) * 100) / 100,
+    quality: String(obj.quality || ''),
+    remark: String(obj.remark || ''),
+    category: obj.category ? String(obj.category) : undefined,
+    sourceIssueCode: String(obj.sourceIssueCode || '')
+  };
+}
+
+async function fetchMgmerIndexEntriesFromCloud(): Promise<MgmerIndexSummaryItem[]> {
+  const c0Path = `workspaces/${WORKSPACE_ID}/mgmerIndex/idx_0`;
+  const c0Ref = doc(db, 'workspaces', WORKSPACE_ID, 'mgmerIndex', 'idx_0');
+  const c0Snap = await safeGetDoc(c0Ref, c0Path);
+  if (!c0Snap.exists()) return [];
+  knownExistingPaths.add(c0Ref.path);
+  const c0Data = c0Snap.data() || {};
+  const totalChunks = Math.min(50, Math.max(1, Number(c0Data.totalChunks) || 1));
+  const allEntries: MgmerIndexSummaryItem[] = [];
+
+  const pushItems = (rawItems: any) => {
+    if (!Array.isArray(rawItems)) return;
+    for (const raw of rawItems) {
+      if (!raw || typeof raw !== 'object' || !raw.overrideDocId || !raw.pycGroupKey) continue;
+      allEntries.push({
+        overrideDocId: String(raw.overrideDocId),
+        pycGroupKey: normalizePycGroupKey(String(raw.pycGroupKey)),
+        updatedAt: Number(raw.updatedAt) || 0,
+        deleted: Boolean(raw.deleted)
+      });
+    }
+  };
+
+  pushItems(c0Data.items);
+
+  for (let i = 1; i < totalChunks; i++) {
+    const cid = `idx_${i}`;
+    const cPath = `workspaces/${WORKSPACE_ID}/mgmerIndex/${cid}`;
+    const cRef = doc(db, 'workspaces', WORKSPACE_ID, 'mgmerIndex', cid);
+    const snap = await safeGetDoc(cRef, cPath);
+    if (!snap.exists()) continue;
+    knownExistingPaths.add(cRef.path);
+    pushItems(snap.data()?.items);
+  }
+
+  return allEntries;
+}
+
+async function pullMgmerOverridesFromCloudInternal(): Promise<boolean> {
+  if (cloudConnectionPaused || isFirestoreCircuitOpen()) return false;
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified) return false;
+
+  const ready = await ensureWorkspaceReady(fbUser);
+  if (!ready) return false;
+
+  const indexEntries = await fetchMgmerIndexEntriesFromCloud();
+  if (indexEntries.length === 0) return false;
+
+  const localMap = StorageService.getMgmerOverrides();
+  const toFetch = indexEntries.filter((entry) => {
+    const cur = localMap[entry.pycGroupKey];
+    const localTs = Number(cur?.updatedAt) || 0;
+    return !cur || entry.updatedAt > localTs;
+  });
+
+  if (toFetch.length === 0) return false;
+
+  const fetchedMap: Record<string, MgmerOverride> = {};
+  for (const entry of toFetch) {
+    const headerPath = `workspaces/${WORKSPACE_ID}/mgmerOverrides/${entry.overrideDocId}`;
+    const headerRef = doc(db, 'workspaces', WORKSPACE_ID, 'mgmerOverrides', entry.overrideDocId);
+    const headerSnap = await safeGetDoc(headerRef, headerPath);
+    if (!headerSnap.exists()) continue;
+    knownExistingPaths.add(headerRef.path);
+    const h = headerSnap.data() || {};
+    const chunkCount = Math.min(1000, Math.max(0, Number(h.chunkCount) || 0));
+    const items: MgmerItemDetail[] = [];
+
+    if (!h.deleted && chunkCount > 0) {
+      for (let c = 0; c < chunkCount; c++) {
+        const chunkDocId = `${entry.overrideDocId}_c${c}`;
+        const chunkPath = `workspaces/${WORKSPACE_ID}/mgmerOverrideItems/${chunkDocId}`;
+        const chunkRef = doc(db, 'workspaces', WORKSPACE_ID, 'mgmerOverrideItems', chunkDocId);
+        const cSnap = await safeGetDoc(chunkRef, chunkPath);
+        if (!cSnap.exists()) continue;
+        knownExistingPaths.add(chunkRef.path);
+        const rawList = Array.isArray(cSnap.data()?.items) ? cSnap.data()!.items : [];
+        for (let k = 0; k < rawList.length; k++) {
+          items.push(deserializeMgmerItemFromCloud(rawList[k], items.length));
+        }
+      }
+    }
+
+    const key = normalizePycGroupKey(String(h.pycGroupKey || entry.pycGroupKey));
+    fetchedMap[key] = {
+      pycGroupKey: key,
+      mgmerCode: String(h.mgmerCode || ''),
+      referencePyc: String(h.referencePyc || ''),
+      system: String(h.system || ''),
+      date: String(h.date || ''),
+      receivingParty: String(h.receivingParty || ''),
+      deliveringPartyVi: String(h.deliveringPartyVi || ''),
+      deliveringPartyEn: String(h.deliveringPartyEn || ''),
+      notes: String(h.notes || ''),
+      signerSubcontractor: String(h.signerSubcontractor ?? ''),
+      signerConsortium: String(h.signerConsortium ?? ''),
+      signerPtscLp: String(h.signerPtscLp ?? ''),
+      signerOwner: String(h.signerOwner ?? ''),
+      items,
+      deleted: Boolean(h.deleted),
+      lastEditedBy: String(h.lastEditedBy || ''),
+      lastEditedAt: String(h.lastEditedAt || ''),
+      updatedAt: Number(h.appUpdatedAt) || entry.updatedAt || Date.now()
+    };
+  }
+
+  return StorageService.applyRemoteMgmerOverrides(fetchedMap);
+}
+
+async function pushMgmerOverrideToCloudInternal(
+  override: MgmerOverride
+): Promise<{ synced: boolean; error?: string }> {
+  if (cloudConnectionPaused || isFirestoreCircuitOpen()) {
+    return { synced: false, error: 'Đang tạm dừng đồng bộ Cloud.' };
+  }
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified) {
+    return { synced: false, error: 'Chưa kết nối tài khoản Google Cloud.' };
+  }
+
+  try {
+    const ready = await ensureWorkspaceReady(fbUser);
+    if (!ready) {
+      return { synced: false, error: 'Không gian làm việc Cloud chưa sẵn sàng.' };
+    }
+
+    const key = normalizePycGroupKey(override.pycGroupKey);
+    const overrideDocId = makeSafeDocId('mgmer', key);
+    const isDeleted = Boolean(override.deleted);
+    const serializedItems = isDeleted
+      ? []
+      : (Array.isArray(override.items) ? override.items : []).map(serializeMgmerItemForCloud);
+    const itemChunks = isDeleted ? [] : chunkArray(serializedItems, CLOUD_CHUNK_SIZE);
+
+    const headerPath = `workspaces/${WORKSPACE_ID}/mgmerOverrides/${overrideDocId}`;
+    const headerRef = doc(db, 'workspaces', WORKSPACE_ID, 'mgmerOverrides', overrideDocId);
+
+    const appUpdatedAt = Math.max(Number(override.updatedAt) || 0, Date.now());
+
+    // 1. Write parent header first so exists(...) passes on item chunk creation
+    await writeSingleProtectedDoc(
+      headerRef,
+      headerPath,
+      {
+        workspaceId: WORKSPACE_ID,
+        overrideDocId,
+        pycGroupKey: cleanStr(key, 200, key.slice(0, 200))
+      },
+      {
+        mgmerCode: cleanStr(override.mgmerCode, 200, ''),
+        referencePyc: cleanStr(override.referencePyc, 200, ''),
+        system: cleanStr(override.system, 200, ''),
+        date: cleanStr(override.date, 40, ''),
+        receivingParty: cleanStr(override.receivingParty, 300, ''),
+        deliveringPartyVi: cleanStr(override.deliveringPartyVi, 300, ''),
+        deliveringPartyEn: cleanStr(override.deliveringPartyEn, 300, ''),
+        notes: cleanStr(override.notes, 2000, ''),
+        signerSubcontractor: cleanStr(override.signerSubcontractor, 160, ''),
+        signerConsortium: cleanStr(override.signerConsortium, 160, ''),
+        signerPtscLp: cleanStr(override.signerPtscLp, 160, ''),
+        signerOwner: cleanStr(override.signerOwner, 160, ''),
+        deleted: isDeleted,
+        itemCount: serializedItems.length,
+        chunkCount: itemChunks.length,
+        appUpdatedAt,
+        lastEditedBy: cleanStr(override.lastEditedBy, 200, ''),
+        lastEditedAt: cleanStr(override.lastEditedAt, 64, new Date(appUpdatedAt).toISOString())
+      }
+    );
+
+    // 2. Write bounded item chunks (<= 200 items per doc)
+    for (let c = 0; c < itemChunks.length; c++) {
+      const chunkDocId = `${overrideDocId}_c${c}`;
+      const chunkPath = `workspaces/${WORKSPACE_ID}/mgmerOverrideItems/${chunkDocId}`;
+      const chunkRef = doc(db, 'workspaces', WORKSPACE_ID, 'mgmerOverrideItems', chunkDocId);
+      await writeSingleProtectedDoc(
+        chunkRef,
+        chunkPath,
+        {
+          workspaceId: WORKSPACE_ID,
+          overrideDocId,
+          chunkIndex: c
+        },
+        {
+          items: itemChunks[c]
+        }
+      );
+    }
+
+    // 3. Merge into deterministic mgmerIndex chunks (idx_0, idx_1, ...)
+    const existingEntries = await fetchMgmerIndexEntriesFromCloud();
+    const byKey = new Map<string, MgmerIndexSummaryItem>();
+    for (const e of existingEntries) {
+      byKey.set(e.pycGroupKey, e);
+    }
+    byKey.set(key, {
+      overrideDocId,
+      pycGroupKey: key,
+      updatedAt: appUpdatedAt,
+      deleted: isDeleted
+    });
+    const sortedEntries = Array.from(byKey.values()).sort((a, b) =>
+      a.pycGroupKey.localeCompare(b.pycGroupKey)
+    );
+    const indexChunks = chunkArray(sortedEntries, CLOUD_CHUNK_SIZE);
+    const totalChunks = Math.max(1, indexChunks.length);
+
+    for (let i = 0; i < totalChunks; i++) {
+      const cid = `idx_${i}`;
+      const idxPath = `workspaces/${WORKSPACE_ID}/mgmerIndex/${cid}`;
+      const idxRef = doc(db, 'workspaces', WORKSPACE_ID, 'mgmerIndex', cid);
+      await writeSingleProtectedDoc(
+        idxRef,
+        idxPath,
+        {
+          workspaceId: WORKSPACE_ID,
+          chunkIndex: i
+        },
+        {
+          totalChunks,
+          items: indexChunks[i] || []
+        }
+      );
+    }
+
+    return { synced: true };
+  } catch (err: any) {
+    if (isQuotaExceededError(err)) {
+      notifyFirestoreQuotaExceeded(300_000, err);
+    }
+    const msg = err?.message ? String(err.message) : 'Không thể đồng bộ chỉnh sửa MGMER lên Cloud.';
+    console.warn('pushMgmerOverrideToCloud failed:', err);
+    return { synced: false, error: msg };
+  }
 }
 
 function detachAllListeners(): void {
@@ -8206,6 +8500,60 @@ export const FirestoreSyncService = {
       }
       return { pulled: false, pushed: false };
     }
+  },
+
+  async pullMgmerOverridesFromCloud(): Promise<boolean> {
+    if (mgmerPullInFlight) return mgmerPullInFlight;
+    const p = pullMgmerOverridesFromCloudInternal()
+      .catch((err) => {
+        if (isQuotaExceededError(err)) {
+          notifyFirestoreQuotaExceeded(300_000, err);
+        }
+        return false;
+      })
+      .finally(() => {
+        if (mgmerPullInFlight === p) {
+          mgmerPullInFlight = null;
+        }
+      });
+    mgmerPullInFlight = p;
+    return p;
+  },
+
+  async pushMgmerOverrideToCloud(
+    override: MgmerOverride
+  ): Promise<{ synced: boolean; error?: string }> {
+    return pushMgmerOverrideToCloudInternal(override);
+  },
+
+  watchMgmerOverrides(): () => void {
+    if (cloudConnectionPaused || isFirestoreCircuitOpen()) return () => {};
+    const fbUser = auth.currentUser;
+    if (!fbUser || !fbUser.emailVerified || verifiedWorkspaceUid !== fbUser.uid) {
+      return () => {};
+    }
+    const idxPath = `workspaces/${WORKSPACE_ID}/mgmerIndex/idx_0`;
+    const idxRef = doc(db, 'workspaces', WORKSPACE_ID, 'mgmerIndex', 'idx_0');
+    const unsub = onSnapshot(
+      idxRef,
+      (snap) => {
+        if (!snap.exists()) return;
+        knownExistingPaths.add(idxRef.path);
+        void this.pullMgmerOverridesFromCloud();
+      },
+      (err) => {
+        if (isQuotaExceededError(err)) {
+          notifyFirestoreQuotaExceeded(300_000, err);
+          return;
+        }
+        try {
+          handleFirestoreError(err, OperationType.GET, idxPath);
+        } catch {
+          // ignore transient listener errors
+        }
+      }
+    );
+    return unsub;
   },
 
   async forcePushUsersOnlyToCloud(): Promise<{

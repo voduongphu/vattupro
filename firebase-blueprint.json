@@ -1380,6 +1380,280 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "MgmerIndexChunk": {
+      "title": "MgmerIndexChunk",
+      "description": "Bounded chunk (max 200 entries) indexing admin-edited MGMER override documents without list queries.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "description": "Parent workspace ID.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chunkIndex": {
+          "type": "number",
+          "description": "Zero-based index chunk number."
+        },
+        "totalChunks": {
+          "type": "number",
+          "description": "Total active MGMER index chunks."
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list (<= 200) of { overrideDocId, pycGroupKey, updatedAt, deleted } summary maps."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "workspaceId",
+        "chunkIndex",
+        "totalChunks",
+        "items",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MgmerOverrideHeader": {
+      "title": "MgmerOverrideHeader",
+      "description": "Admin-customized MGMER voucher header, signers, and audit metadata keyed deterministically by PYC group.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "description": "Parent workspace ID.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "overrideDocId": {
+          "type": "string",
+          "description": "Deterministic Firestore document ID for this MGMER override.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pycGroupKey": {
+          "type": "string",
+          "description": "Canonical normalized PYC grouping key.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "mgmerCode": {
+          "type": "string",
+          "description": "Customized MGMER document number.",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "referencePyc": {
+          "type": "string",
+          "description": "Customized reference PYC document number.",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "system": {
+          "type": "string",
+          "description": "Customized system / category.",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "date": {
+          "type": "string",
+          "description": "Voucher date YYYY-MM-DD.",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "receivingParty": {
+          "type": "string",
+          "description": "Receiving party name.",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "deliveringPartyVi": {
+          "type": "string",
+          "description": "Delivering party Vietnamese line.",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "deliveringPartyEn": {
+          "type": "string",
+          "description": "Delivering party English line.",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "notes": {
+          "type": "string",
+          "description": "Footer remark / notes.",
+          "minLength": 0,
+          "maxLength": 2000
+        },
+        "signerSubcontractor": {
+          "type": "string",
+          "description": "Signer 1 name (Subcontractor).",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "signerConsortium": {
+          "type": "string",
+          "description": "Signer 2 name (Consortium).",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "signerPtscLp": {
+          "type": "string",
+          "description": "Signer 3 name (PTSC Long Phu).",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "signerOwner": {
+          "type": "string",
+          "description": "Signer 4 name (Owner / Consultant).",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "deleted": {
+          "type": "boolean",
+          "description": "True when admin reset override back to auto-generated values."
+        },
+        "itemCount": {
+          "type": "number",
+          "description": "Total edited line items."
+        },
+        "chunkCount": {
+          "type": "number",
+          "description": "Total item chunk documents."
+        },
+        "appUpdatedAt": {
+          "type": "number",
+          "description": "Application epoch millisecond update timestamp."
+        },
+        "lastEditedBy": {
+          "type": "string",
+          "description": "Admin display name or username who last edited the MGMER.",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "lastEditedAt": {
+          "type": "string",
+          "description": "ISO timestamp of last edit.",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "workspaceId",
+        "overrideDocId",
+        "pycGroupKey",
+        "mgmerCode",
+        "referencePyc",
+        "system",
+        "date",
+        "receivingParty",
+        "deliveringPartyVi",
+        "deliveringPartyEn",
+        "notes",
+        "signerSubcontractor",
+        "signerConsortium",
+        "signerPtscLp",
+        "signerOwner",
+        "deleted",
+        "itemCount",
+        "chunkCount",
+        "appUpdatedAt",
+        "lastEditedBy",
+        "lastEditedAt",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MgmerOverrideItemChunk": {
+      "title": "MgmerOverrideItemChunk",
+      "description": "Bounded chunk (max 200 items) of admin-edited MGMER line items belonging to an MgmerOverrideHeader.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "description": "Parent workspace ID.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "overrideDocId": {
+          "type": "string",
+          "description": "Parent MgmerOverrideHeader document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chunkIndex": {
+          "type": "number",
+          "description": "Zero-based chunk index."
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list (<= 200) of MgmerItemDetail maps."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "workspaceId",
+        "overrideDocId",
+        "chunkIndex",
+        "items",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1450,6 +1724,18 @@
     "/workspaces/{workspaceId}/userPreferences/{prefDocId}": {
       "schema": "UserPreferenceRecord",
       "description": "Cross-device synced dashboard layout preferences per user key."
+    },
+    "/workspaces/{workspaceId}/mgmerIndex/{chunkId}": {
+      "schema": "MgmerIndexChunk",
+      "description": "Bounded index of admin-edited MGMER override documents."
+    },
+    "/workspaces/{workspaceId}/mgmerOverrides/{overrideDocId}": {
+      "schema": "MgmerOverrideHeader",
+      "description": "Admin-edited MGMER voucher headers and signers."
+    },
+    "/workspaces/{workspaceId}/mgmerOverrideItems/{chunkDocId}": {
+      "schema": "MgmerOverrideItemChunk",
+      "description": "Bounded admin-edited MGMER line item chunks."
     }
   }
 }

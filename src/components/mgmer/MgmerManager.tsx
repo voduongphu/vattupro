@@ -15,12 +15,14 @@ import {
   ClipboardList,
   CheckCircle2,
   Info,
+  Pencil,
   X
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { ModalGuard, ModalCloseButton } from '../../context/ModalContext';
 import { PaginationBar } from '../common/PaginationBar';
 import { StorageService } from '../../services/storage';
+import { FirestoreSyncService } from '../../services/firestoreSync';
 import { formatVoucherDateVi } from '../../services/excelService';
 import { OutboundReceipt, Warehouse } from '../../types/inventory';
 import {
@@ -30,10 +32,13 @@ import {
 } from '../../utils/additiveMerge';
 import {
   generateMgmerRecords,
+  applyMgmerOverrides,
   MGMER_START_DATE,
-  type MgmerRecord
+  type MgmerRecord,
+  type MgmerOverride
 } from '../../utils/mgmerGenerator';
 import { MgmerPrintModal, exportMgmerToExcel } from './MgmerPrintModal';
+import { MgmerEditModal } from './MgmerEditModal';
 
 type MgmerSortField = 'date' | 'code' | 'pyc';
 type SortOrder = 'asc' | 'desc';
@@ -43,9 +48,10 @@ export interface MgmerManagerProps {
 }
 
 export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = null }) => {
-  const { currentUser, isAdmin } = useAuth();
+  const { currentUser, isAdmin, cloudState } = useAuth();
   const [outbounds, setOutbounds] = useState<OutboundReceipt[]>([]);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [mgmerOverrides, setMgmerOverrides] = useState<Record<string, MgmerOverride>>({});
 
   // Search, Filter & Sort
   const [searchTerm, setSearchTerm] = useState('');
@@ -60,25 +66,49 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
 
-  // Detail Modal & Print Modal
+  // Detail Modal, Edit Modal (Admin only) & Print Modal
   const [viewingMgmer, setViewingMgmer] = useState<MgmerRecord | null>(null);
+  const [editingMgmer, setEditingMgmer] = useState<MgmerRecord | null>(null);
   const [detailSearch, setDetailSearch] = useState('');
   const deferredDetailSearch = useDeferredValue(detailSearch);
   const [detailPage, setDetailPage] = useState(1);
   const [detailPageSize, setDetailPageSize] = useState(50);
   const [printingMgmer, setPrintingMgmer] = useState<MgmerRecord | null>(null);
+  const [toastMsg, setToastMsg] = useState<{ type: 'success' | 'info'; text: string } | null>(null);
+
+  const showToast = useCallback((text: string, type: 'success' | 'info' = 'success') => {
+    setToastMsg({ type, text });
+  }, []);
+
+  useEffect(() => {
+    if (!toastMsg) return;
+    const t = window.setTimeout(() => setToastMsg(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [toastMsg]);
 
   const loadData = useCallback(() => {
     const allWh = StorageService.getWarehouses();
     const allOut = StorageService.getOutboundReceipts();
+    const allOverrides = StorageService.getMgmerOverrides();
     setWarehouses(allWh);
     setOutbounds(allOut);
+    setMgmerOverrides(allOverrides);
   }, []);
 
   useEffect(() => {
     loadData();
     return StorageService.subscribe(loadData);
   }, [loadData]);
+
+  // Pull & watch admin-edited MGMER overrides from Cloud Firestore when connected
+  useEffect(() => {
+    if (cloudState.status !== 'connected') return;
+    void FirestoreSyncService.pullMgmerOverridesFromCloud();
+    const unsub = FirestoreSyncService.watchMgmerOverrides();
+    return () => {
+      unsub();
+    };
+  }, [cloudState.status]);
 
   // Apply global quick search signal when routed here
   useEffect(() => {
@@ -100,16 +130,17 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
     );
   }, [outbounds, authorizedWarehouses, currentUser, isAdmin]);
 
-  // Auto-generate MGMER records ONLY for Long Phú 1 project warehouse & date >= 2026-12-01
+  // Auto-generate MGMER records for Long Phú 1 project warehouse & date >= 2026-01-01, then apply Admin overrides
   const allMgmerRecords = useMemo(() => {
-    return generateMgmerRecords({
+    const base = generateMgmerRecords({
       outbounds: authorizedOutbounds,
       warehouses,
       startDate: MGMER_START_DATE
     });
-  }, [authorizedOutbounds, warehouses]);
+    return applyMgmerOverrides(base, mgmerOverrides);
+  }, [authorizedOutbounds, warehouses, mgmerOverrides]);
 
-  // Keep open detail modal synced if receipts update in background
+  // Keep open detail modal synced if receipts or overrides update in background
   useEffect(() => {
     if (!viewingMgmer) return;
     const updated = allMgmerRecords.find((r) => r.id === viewingMgmer.id);
@@ -249,6 +280,39 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
     setViewingMgmer(rec);
   };
 
+  const handleOpenEdit = (rec: MgmerRecord) => {
+    if (!isAdmin) return;
+    setEditingMgmer(rec);
+  };
+
+  const handleSaveMgmerOverride = async (override: MgmerOverride) => {
+    if (!isAdmin) return;
+    const saved = StorageService.saveMgmerOverride(override);
+    setMgmerOverrides(StorageService.getMgmerOverrides());
+    const cloudRes = await FirestoreSyncService.pushMgmerOverrideToCloud(saved);
+    if (cloudRes.synced) {
+      showToast(`Đã lưu và đồng bộ Cloud phiếu MGMER ${saved.mgmerCode}.`, 'success');
+    } else {
+      showToast(
+        `Đã lưu chỉnh sửa phiếu MGMER ${saved.mgmerCode} trên thiết bị này.`,
+        'info'
+      );
+    }
+  };
+
+  const handleResetMgmerOverride = async (pycGroupKey: string) => {
+    if (!isAdmin) return;
+    const editorName = currentUser?.fullName || currentUser?.username || 'Admin';
+    const tombstone = StorageService.deleteMgmerOverride(pycGroupKey, editorName);
+    setMgmerOverrides(StorageService.getMgmerOverrides());
+    const cloudRes = await FirestoreSyncService.pushMgmerOverrideToCloud(tombstone);
+    if (cloudRes.synced) {
+      showToast('Đã khôi phục phiếu MGMER về dữ liệu gốc và đồng bộ Cloud.', 'success');
+    } else {
+      showToast('Đã khôi phục phiếu MGMER về dữ liệu gốc trên thiết bị này.', 'info');
+    }
+  };
+
   const handleExportSummaryExcel = () => {
     if (filteredRecords.length === 0) return;
     const rows = filteredRecords.map((r, idx) => ({
@@ -283,6 +347,26 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
 
   return (
     <div className="space-y-4 sm:space-y-5">
+      {toastMsg && (
+        <div
+          className={`fixed bottom-4 right-4 z-[80] max-w-md px-4 py-3 rounded-xl shadow-lg border text-xs font-semibold flex items-center gap-2 animate-in fade-in slide-in-from-bottom-2 ${
+            toastMsg.type === 'success'
+              ? 'bg-emerald-600 text-white border-emerald-500'
+              : 'bg-slate-800 text-white border-slate-700'
+          }`}
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{toastMsg.text}</span>
+          <button
+            type="button"
+            onClick={() => setToastMsg(null)}
+            className="ml-1 opacity-80 hover:opacity-100"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Header Banner */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -493,7 +577,7 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
                 <th className="p-3">Kho Dự Án</th>
                 <th className="p-3 text-center">Số Dòng VT</th>
                 <th className="p-3 text-right">Tổng SL</th>
-                <th className="p-3 text-center w-36">Thao Tác</th>
+                <th className={`p-3 text-center ${isAdmin ? 'w-44' : 'w-36'}`}>Thao Tác</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -526,11 +610,25 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
                         {rowNum.toLocaleString('vi-VN')}
                       </td>
                       <td className="p-3">
-                        <div
-                          className="font-mono font-bold text-rose-700"
-                          data-user-content="true"
-                        >
-                          {rec.mgmerCode}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span
+                            className="font-mono font-bold text-rose-700"
+                            data-user-content="true"
+                          >
+                            {rec.mgmerCode}
+                          </span>
+                          {rec.isEdited && (
+                            <span
+                              className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-semibold"
+                              title={
+                                rec.lastEditedBy
+                                  ? `Đã chỉnh sửa bởi ${rec.lastEditedBy}`
+                                  : 'Phiếu đã được Admin chỉnh sửa theo thực tế'
+                              }
+                            >
+                              Đã sửa
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-slate-400 truncate max-w-[230px]">
                           {rec.receivingParty}
@@ -606,6 +704,16 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
                           >
                             <FileSpreadsheet className="w-4 h-4" />
                           </button>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEdit(rec)}
+                              className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200/80 transition"
+                              title="Chỉnh sửa phiếu MGMER theo thực tế (Admin)"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -688,13 +796,33 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
                   <Printer className="w-4 h-4 shrink-0" />
                   <span>Xem &amp; In MGMER (A4)</span>
                 </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = viewingMgmer;
+                      setViewingMgmer(null);
+                      handleOpenEdit(target);
+                    }}
+                    className="flex items-center gap-1.5 px-3 py-1.5 h-[36px] bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-semibold transition whitespace-nowrap"
+                  >
+                    <Pencil className="w-4 h-4 shrink-0" />
+                    <span>Chỉnh Sửa Phiếu (Admin)</span>
+                  </button>
+                )}
                 <div className="flex items-center gap-1.5 px-3 min-h-[36px] py-1 rounded-lg bg-emerald-50 border border-emerald-200/80 text-xs text-emerald-900">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                   <span>
-                    Tự động tổng hợp từ {viewingMgmer.sourceReceipts.length} phiếu xuất kho thuộc PYC{' '}
-                    <strong className="font-mono" data-user-content="true">
-                      {viewingMgmer.referencePyc}
-                    </strong>
+                    {viewingMgmer.isEdited
+                      ? `Đã hiệu chỉnh bởi ${viewingMgmer.lastEditedBy || 'Admin'} (gốc: ${viewingMgmer.sourceReceipts.length} phiếu xuất thuộc PYC ${viewingMgmer.referencePyc})`
+                      : (
+                        <>
+                          Tự động tổng hợp từ {viewingMgmer.sourceReceipts.length} phiếu xuất kho thuộc PYC{' '}
+                          <strong className="font-mono" data-user-content="true">
+                            {viewingMgmer.referencePyc}
+                          </strong>
+                        </>
+                      )}
                   </span>
                 </div>
               </div>
@@ -846,6 +974,19 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
         onClose={() => setPrintingMgmer(null)}
         record={printingMgmer}
       />
+
+      {/* Admin-Only MGMER Edit Modal */}
+      {isAdmin && (
+        <MgmerEditModal
+          isOpen={Boolean(editingMgmer)}
+          record={editingMgmer}
+          isAdmin={isAdmin}
+          editorName={currentUser?.fullName || currentUser?.username || 'Admin'}
+          onClose={() => setEditingMgmer(null)}
+          onSave={handleSaveMgmerOverride}
+          onResetToOriginal={handleResetMgmerOverride}
+        />
+      )}
     </div>
   );
 };

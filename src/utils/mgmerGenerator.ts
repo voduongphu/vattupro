@@ -16,6 +16,10 @@ export const MGMER_DEFAULT_DELIVERING_PARTY_EN =
   'Long Phu 1 Management Board (LP1PP) and PTSC Long Phu';
 export const MGMER_DEFAULT_LOCATION_VI = 'Cần Thơ';
 export const MGMER_DEFAULT_LOCATION_EN = 'Can Tho';
+export const MGMER_DEFAULT_SIGNER_SUBCONTRACTOR = 'Lê Văn Hên';
+export const MGMER_DEFAULT_SIGNER_CONSORTIUM = 'Nguyễn Thành Phương';
+export const MGMER_DEFAULT_SIGNER_PTSC_LP = 'Phan Đăng Khoa';
+export const MGMER_DEFAULT_SIGNER_OWNER = '';
 
 export interface MgmerSourceReceiptSummary {
   id: string;
@@ -61,10 +65,39 @@ export interface MgmerRecord {
   deliveringPartyEn: string;
   departmentName?: string;
   notes?: string;
+  signerSubcontractor?: string;
+  signerConsortium?: string;
+  signerPtscLp?: string;
+  signerOwner?: string;
+  isEdited?: boolean;
+  lastEditedBy?: string;
+  lastEditedAt?: string;
+  updatedAt?: number;
   sourceReceipts: MgmerSourceReceiptSummary[];
   items: MgmerItemDetail[];
   totalQuantity: number;
   totalWeightKg: number;
+}
+
+export interface MgmerOverride {
+  pycGroupKey: string;
+  mgmerCode: string;
+  referencePyc: string;
+  system: string;
+  date: string;
+  receivingParty: string;
+  deliveringPartyVi: string;
+  deliveringPartyEn: string;
+  notes: string;
+  signerSubcontractor: string;
+  signerConsortium: string;
+  signerPtscLp: string;
+  signerOwner: string;
+  items: MgmerItemDetail[];
+  deleted?: boolean;
+  lastEditedBy: string;
+  lastEditedAt: string;
+  updatedAt: number;
 }
 
 const INVALID_PYC_VALUES = new Set(['', '-', '--', 'N/A', 'NA', 'NONE', 'NULL', 'KHONG', 'KHONG CO']);
@@ -526,4 +559,116 @@ export function formatMgmerBilingualDate(
     vi: `${locationVi}, ngày ${dd} tháng ${mm} năm ${yyyy}`,
     en: `${locationEn}, date ${dd} month ${mm} year ${yyyy}`
   };
+}
+
+/**
+ * Applies admin-saved MGMER overrides onto auto-generated MgmerRecord items.
+ * Non-deleted overrides replace header, signer, and line item details while keeping sourceReceipts intact.
+ */
+export function applyMgmerOverrides(
+  records: MgmerRecord[],
+  overrides: Record<string, MgmerOverride> = {}
+): MgmerRecord[] {
+  if (!Array.isArray(records) || records.length === 0) return [];
+  const hasOverrides = overrides && Object.keys(overrides).length > 0;
+  if (!hasOverrides) return records;
+
+  const merged = records.map((rec) => {
+    const ov = overrides[rec.pycGroupKey] || overrides[normalizePycGroupKey(rec.referencePyc)];
+    if (!ov || ov.deleted) return rec;
+
+    const cleanItems: MgmerItemDetail[] = Array.isArray(ov.items)
+      ? ov.items.map((it, idx) => ({
+          id: String(it.id || `mgmer-edit-${rec.pycGroupKey}-${idx}`),
+          drawingNo: String(it.drawingNo ?? '').trim(),
+          materialCode: String(it.materialCode ?? '').trim(),
+          materialName: String(it.materialName ?? '').trim(),
+          packageNo: String(it.packageNo ?? '').trim(),
+          batchCode: it.batchCode ? String(it.batchCode).trim() : undefined,
+          unit: String(it.unit ?? '').trim() || 'Pcs',
+          quantity: roundQty(Number(it.quantity) || 0),
+          weightKg: Math.round((Number(it.weightKg) || 0) * 100) / 100,
+          quality: String(it.quality ?? '').trim(),
+          remark: String(it.remark ?? '').trim(),
+          category: it.category ? String(it.category).trim() : undefined,
+          sourceIssueCode: String(it.sourceIssueCode ?? '').trim()
+        }))
+      : rec.items;
+
+    const totalQuantity = roundQty(
+      cleanItems.reduce((sum, it) => sum + (Number(it.quantity) || 0), 0)
+    );
+    const totalWeightKg =
+      Math.round(
+        cleanItems.reduce((sum, it) => sum + (Number(it.weightKg) || 0), 0) * 100
+      ) / 100;
+
+    const nextDate = normalizeMgmerIsoDate(ov.date) || rec.date;
+
+    return {
+      ...rec,
+      mgmerCode: String(ov.mgmerCode || '').trim() || rec.mgmerCode,
+      referencePyc: String(ov.referencePyc || '').trim() || rec.referencePyc,
+      system: String(ov.system ?? '').trim(),
+      date: nextDate,
+      receivingParty: String(ov.receivingParty ?? '').trim() || rec.receivingParty,
+      deliveringPartyVi: String(ov.deliveringPartyVi ?? '').trim() || rec.deliveringPartyVi,
+      deliveringPartyEn: String(ov.deliveringPartyEn ?? '').trim() || rec.deliveringPartyEn,
+      notes: String(ov.notes ?? ''),
+      signerSubcontractor:
+        ov.signerSubcontractor !== undefined
+          ? String(ov.signerSubcontractor)
+          : MGMER_DEFAULT_SIGNER_SUBCONTRACTOR,
+      signerConsortium:
+        ov.signerConsortium !== undefined
+          ? String(ov.signerConsortium)
+          : MGMER_DEFAULT_SIGNER_CONSORTIUM,
+      signerPtscLp:
+        ov.signerPtscLp !== undefined
+          ? String(ov.signerPtscLp)
+          : MGMER_DEFAULT_SIGNER_PTSC_LP,
+      signerOwner:
+        ov.signerOwner !== undefined ? String(ov.signerOwner) : MGMER_DEFAULT_SIGNER_OWNER,
+      isEdited: true,
+      lastEditedBy: ov.lastEditedBy || '',
+      lastEditedAt: ov.lastEditedAt || '',
+      updatedAt: Number(ov.updatedAt) || 0,
+      items: cleanItems,
+      totalQuantity,
+      totalWeightKg
+    };
+  });
+
+  merged.sort((a, b) => {
+    if (a.date !== b.date) return b.date.localeCompare(a.date);
+    return b.mgmerCode.localeCompare(a.mgmerCode, undefined, { numeric: true });
+  });
+
+  return merged;
+}
+
+/**
+ * Merges incoming remote MGMER overrides into local overrides using last-write-wins (`updatedAt`).
+ */
+export function mergeMgmerOverridesMap(
+  local: Record<string, MgmerOverride>,
+  incoming: Record<string, MgmerOverride>
+): { map: Record<string, MgmerOverride>; changed: boolean } {
+  const next: Record<string, MgmerOverride> = { ...(local || {}) };
+  let changed = false;
+
+  for (const [rawKey, remoteOv] of Object.entries(incoming || {})) {
+    if (!remoteOv || !remoteOv.pycGroupKey) continue;
+    const key = normalizePycGroupKey(remoteOv.pycGroupKey || rawKey);
+    if (!key) continue;
+    const cur = next[key];
+    const remoteTs = Number(remoteOv.updatedAt) || 0;
+    const localTs = Number(cur?.updatedAt) || 0;
+    if (!cur || remoteTs > localTs) {
+      next[key] = { ...remoteOv, pycGroupKey: key };
+      changed = true;
+    }
+  }
+
+  return { map: next, changed };
 }

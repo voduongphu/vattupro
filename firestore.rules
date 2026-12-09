@@ -60,6 +60,17 @@ service cloud.firestore {
         );
     }
 
+    function isWorkspaceAdmin(workspaceId) {
+      return isVerifiedUser() &&
+        isWorkspaceActive(workspaceId) && (
+          isAdmin() || (
+            exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)) &&
+            get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)).data.status == 'active' &&
+            get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)).data.memberRole == 'admin'
+          )
+        );
+    }
+
     function isBoundedMapList(listVal) {
       return listVal is list &&
         listVal.size() <= 200 &&
@@ -469,6 +480,82 @@ service cloud.firestore {
         isBoundedPrefIdList(data.widgetOrder, 1) &&
         isBoundedPrefIdList(data.hiddenWidgets, 0) &&
         isNonNegNumber(data.layoutUpdatedAt) &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.updatedByUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMgmerIndexChunk(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'chunkIndex', 'totalChunks', 'items', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'workspaceId', 'chunkIndex', 'totalChunks', 'items', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidWorkspaceId(data.workspaceId) &&
+        data.chunkIndex is number && data.chunkIndex >= 0 && data.chunkIndex <= 50 &&
+        data.totalChunks is number && data.totalChunks >= 1 && data.totalChunks <= 50 &&
+        isBoundedMapList(data.items) &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.updatedByUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMgmerOverrideHeader(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'overrideDocId', 'pycGroupKey', 'mgmerCode', 'referencePyc',
+          'system', 'date', 'receivingParty', 'deliveringPartyVi', 'deliveringPartyEn',
+          'notes', 'signerSubcontractor', 'signerConsortium', 'signerPtscLp', 'signerOwner',
+          'deleted', 'itemCount', 'chunkCount', 'appUpdatedAt', 'lastEditedBy',
+          'lastEditedAt', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'workspaceId', 'overrideDocId', 'pycGroupKey', 'mgmerCode', 'referencePyc',
+          'system', 'date', 'receivingParty', 'deliveringPartyVi', 'deliveringPartyEn',
+          'notes', 'signerSubcontractor', 'signerConsortium', 'signerPtscLp', 'signerOwner',
+          'deleted', 'itemCount', 'chunkCount', 'appUpdatedAt', 'lastEditedBy',
+          'lastEditedAt', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidWorkspaceId(data.workspaceId) &&
+        isValidId(data.overrideDocId) &&
+        data.pycGroupKey is string && data.pycGroupKey.size() >= 1 && data.pycGroupKey.size() <= 200 &&
+        data.mgmerCode is string && data.mgmerCode.size() <= 200 &&
+        data.referencePyc is string && data.referencePyc.size() <= 200 &&
+        data.system is string && data.system.size() <= 200 &&
+        data.date is string && data.date.size() <= 40 &&
+        data.receivingParty is string && data.receivingParty.size() <= 300 &&
+        data.deliveringPartyVi is string && data.deliveringPartyVi.size() <= 300 &&
+        data.deliveringPartyEn is string && data.deliveringPartyEn.size() <= 300 &&
+        data.notes is string && data.notes.size() <= 2000 &&
+        data.signerSubcontractor is string && data.signerSubcontractor.size() <= 160 &&
+        data.signerConsortium is string && data.signerConsortium.size() <= 160 &&
+        data.signerPtscLp is string && data.signerPtscLp.size() <= 160 &&
+        data.signerOwner is string && data.signerOwner.size() <= 160 &&
+        data.deleted is bool &&
+        isNonNegNumber(data.itemCount) &&
+        data.chunkCount is number && data.chunkCount >= 0 && data.chunkCount <= 1000 &&
+        isNonNegNumber(data.appUpdatedAt) &&
+        data.lastEditedBy is string && data.lastEditedBy.size() <= 200 &&
+        data.lastEditedAt is string && data.lastEditedAt.size() <= 64 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.updatedByUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMgmerOverrideItemChunk(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'overrideDocId', 'chunkIndex', 'items', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'workspaceId', 'overrideDocId', 'chunkIndex', 'items', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidWorkspaceId(data.workspaceId) &&
+        isValidId(data.overrideDocId) &&
+        data.chunkIndex is number && data.chunkIndex >= 0 && data.chunkIndex <= 1000 &&
+        isBoundedMapList(data.items) &&
         data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
         data.updatedByUid == request.auth.uid &&
         data.createdAt is timestamp &&
@@ -1204,6 +1291,127 @@ service cloud.firestore {
         );
 
         allow delete: if isVerifiedUser() && isValidWorkspaceId(workspaceId) && isValidId(prefDocId) && isAdmin();
+      }
+
+      // =======================================================================
+      // 18. /workspaces/{workspaceId}/mgmerIndex/{chunkId}
+      // =======================================================================
+      match /mgmerIndex/{chunkId} {
+        allow get: if isVerifiedUser() &&
+          isValidWorkspaceId(workspaceId) &&
+          isValidId(chunkId) &&
+          isActiveMember(workspaceId);
+        allow list: if false;
+
+        allow create: if isVerifiedUser() &&
+          isValidWorkspaceId(workspaceId) &&
+          isValidId(chunkId) &&
+          isValidMgmerIndexChunk(incoming()) &&
+          incoming().workspaceId == workspaceId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isWorkspaceAdmin(workspaceId);
+
+        allow update: if (
+          isVerifiedUser() &&
+          isValidWorkspaceId(workspaceId) &&
+          isValidId(chunkId) &&
+          isValidMgmerIndexChunk(incoming()) &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().chunkIndex == existing().chunkIndex &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isWorkspaceAdmin(workspaceId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'totalChunks', 'items', 'updatedByUid', 'updatedAt'
+          ])
+        );
+
+        allow delete: if isVerifiedUser() && isValidWorkspaceId(workspaceId) && isValidId(chunkId) && isWorkspaceAdmin(workspaceId);
+      }
+
+      // =======================================================================
+      // 19. /workspaces/{workspaceId}/mgmerOverrides/{overrideDocId}
+      // =======================================================================
+      match /mgmerOverrides/{overrideDocId} {
+        allow get: if isVerifiedUser() &&
+          isValidWorkspaceId(workspaceId) &&
+          isValidId(overrideDocId) &&
+          isActiveMember(workspaceId);
+        allow list: if false;
+
+        allow create: if isVerifiedUser() &&
+          isValidWorkspaceId(workspaceId) &&
+          isValidId(overrideDocId) &&
+          isValidMgmerOverrideHeader(incoming()) &&
+          incoming().workspaceId == workspaceId &&
+          incoming().overrideDocId == overrideDocId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isWorkspaceAdmin(workspaceId);
+
+        allow update: if (
+          isVerifiedUser() &&
+          isValidWorkspaceId(workspaceId) &&
+          isValidId(overrideDocId) &&
+          isValidMgmerOverrideHeader(incoming()) &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().overrideDocId == existing().overrideDocId &&
+          incoming().pycGroupKey == existing().pycGroupKey &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isWorkspaceAdmin(workspaceId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'mgmerCode', 'referencePyc', 'system', 'date', 'receivingParty',
+            'deliveringPartyVi', 'deliveringPartyEn', 'notes',
+            'signerSubcontractor', 'signerConsortium', 'signerPtscLp', 'signerOwner',
+            'deleted', 'itemCount', 'chunkCount', 'appUpdatedAt',
+            'lastEditedBy', 'lastEditedAt', 'updatedByUid', 'updatedAt'
+          ])
+        );
+
+        allow delete: if isVerifiedUser() && isValidWorkspaceId(workspaceId) && isValidId(overrideDocId) && isWorkspaceAdmin(workspaceId);
+      }
+
+      // =======================================================================
+      // 20. /workspaces/{workspaceId}/mgmerOverrideItems/{chunkDocId}
+      // =======================================================================
+      match /mgmerOverrideItems/{chunkDocId} {
+        allow get: if isVerifiedUser() &&
+          isValidWorkspaceId(workspaceId) &&
+          isValidId(chunkDocId) &&
+          isActiveMember(workspaceId);
+        allow list: if false;
+
+        allow create: if isVerifiedUser() &&
+          isValidWorkspaceId(workspaceId) &&
+          isValidId(chunkDocId) &&
+          isValidMgmerOverrideItemChunk(incoming()) &&
+          incoming().workspaceId == workspaceId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isWorkspaceAdmin(workspaceId) && (
+            exists(/databases/$(database)/documents/workspaces/$(workspaceId)/mgmerOverrides/$(incoming().overrideDocId)) ||
+            existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/mgmerOverrides/$(incoming().overrideDocId))
+          );
+
+        allow update: if (
+          isVerifiedUser() &&
+          isValidWorkspaceId(workspaceId) &&
+          isValidId(chunkDocId) &&
+          isValidMgmerOverrideItemChunk(incoming()) &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().overrideDocId == existing().overrideDocId &&
+          incoming().chunkIndex == existing().chunkIndex &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isWorkspaceAdmin(workspaceId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'items', 'updatedByUid', 'updatedAt'
+          ])
+        );
+
+        allow delete: if isVerifiedUser() && isValidWorkspaceId(workspaceId) && isValidId(chunkDocId) && isWorkspaceAdmin(workspaceId);
       }
     }
   }

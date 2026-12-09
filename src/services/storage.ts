@@ -12,6 +12,11 @@ import {
   LoginHistoryEntry
 } from '../types/inventory';
 import {
+  type MgmerOverride,
+  mergeMgmerOverridesMap,
+  normalizePycGroupKey
+} from '../utils/mgmerGenerator';
+import {
   createEmptyTombstones,
   normKey,
   normUserKey,
@@ -67,6 +72,7 @@ const STORAGE_KEYS = {
   CURRENT_USER: 'vtp_inventory_current_user_v2',
   TOMBSTONES: 'vtp_inventory_tombstones_v2',
   LOGIN_HISTORY: 'vtp_inventory_login_history_v1',
+  MGMER_OVERRIDES: 'vtp_inventory_mgmer_overrides_v1',
   DELETED_INBOUND: 'vtp_deleted_inbound_ids_v2',
   DELETED_OUTBOUND: 'vtp_deleted_outbound_ids_v2',
   DELETED_MATERIALS: 'vtp_deleted_material_ids_v2',
@@ -77,7 +83,8 @@ const LARGE_DATA_KEYS = new Set<string>([
   STORAGE_KEYS.INBOUND,
   STORAGE_KEYS.OUTBOUND,
   STORAGE_KEYS.MATERIALS,
-  STORAGE_KEYS.OSD
+  STORAGE_KEYS.OSD,
+  STORAGE_KEYS.MGMER_OVERRIDES
 ]);
 
 const SEED_FLAG_KEY = 'vtp_inventory_seeded_flag_v4';
@@ -3458,6 +3465,73 @@ export const StorageService = {
     const merged = mergeLoginHistoryEntries(current, entries || [], MAX_LOCAL_LOGIN_HISTORY);
     setItem(STORAGE_KEYS.LOGIN_HISTORY, merged);
     return merged;
+  },
+
+  // ==========================================================================
+  // QUẢN LÝ CHỈNH SỬA PHIẾU MGMER (ADMIN OVERRIDES)
+  // ==========================================================================
+  getMgmerOverrides(): Record<string, MgmerOverride> {
+    this.ensureInitialized();
+    const map = getItem<Record<string, MgmerOverride>>(STORAGE_KEYS.MGMER_OVERRIDES, {});
+    return map && typeof map === 'object' ? map : {};
+  },
+
+  saveMgmerOverride(override: MgmerOverride): MgmerOverride {
+    const key = normalizePycGroupKey(override.pycGroupKey);
+    const current = { ...this.getMgmerOverrides() };
+    const stamped: MgmerOverride = {
+      ...override,
+      pycGroupKey: key,
+      deleted: Boolean(override.deleted),
+      updatedAt: Math.max(Number(override.updatedAt) || 0, Date.now())
+    };
+    current[key] = stamped;
+    setItem(STORAGE_KEYS.MGMER_OVERRIDES, current);
+    notifySubscribers();
+    return stamped;
+  },
+
+  deleteMgmerOverride(pycGroupKey: string, editedBy = ''): MgmerOverride {
+    const key = normalizePycGroupKey(pycGroupKey);
+    const current = { ...this.getMgmerOverrides() };
+    const existing = current[key];
+    const now = Date.now();
+    const tombstone: MgmerOverride = {
+      pycGroupKey: key,
+      mgmerCode: existing?.mgmerCode || '',
+      referencePyc: existing?.referencePyc || '',
+      system: existing?.system || '',
+      date: existing?.date || '',
+      receivingParty: existing?.receivingParty || '',
+      deliveringPartyVi: existing?.deliveringPartyVi || '',
+      deliveringPartyEn: existing?.deliveringPartyEn || '',
+      notes: '',
+      signerSubcontractor: '',
+      signerConsortium: '',
+      signerPtscLp: '',
+      signerOwner: '',
+      items: [],
+      deleted: true,
+      lastEditedBy: editedBy || getLocalActorId(),
+      lastEditedAt: new Date(now).toISOString(),
+      updatedAt: now
+    };
+    current[key] = tombstone;
+    setItem(STORAGE_KEYS.MGMER_OVERRIDES, current);
+    notifySubscribers();
+    return tombstone;
+  },
+
+  applyRemoteMgmerOverrides(incoming: Record<string, MgmerOverride>): boolean {
+    if (!incoming || typeof incoming !== 'object') return false;
+    const current = this.getMgmerOverrides();
+    const merged = mergeMgmerOverridesMap(current, incoming);
+    if (merged.changed) {
+      setItem(STORAGE_KEYS.MGMER_OVERRIDES, merged.map);
+      notifySubscribers();
+      return true;
+    }
+    return false;
   },
 
   // Reset về dữ liệu gốc (cả IndexedDB và localStorage)
