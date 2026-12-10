@@ -2450,11 +2450,15 @@ export const SyncService = {
 
       const handleInteraction = () => {
         const now = Date.now();
-        if (now - lastInteractionCheckMs < 2000) return;
+        if (now - lastInteractionCheckMs < 15000) return;
         lastInteractionCheckMs = now;
         const current = getStoredUnifiedSession();
         if (!current) return;
         if (FirestoreSyncService.isCloudConnected() || current.session.sessionToken.startsWith('cloud.')) {
+          return;
+        }
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          sendWsAuthCheck();
           return;
         }
         connectWebSocket();
@@ -2464,15 +2468,20 @@ export const SyncService = {
       window.addEventListener('keydown', handleInteraction, { passive: true });
 
       sessionHeartbeatTimer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
         const current = getStoredUnifiedSession();
         if (!current || authTransitionCount > 0) return;
         // Khi sử dụng Cloud Firestore: hoàn toàn đồng bộ theo sự kiện thay đổi (onSnapshot / mutation), không kiểm tra định kỳ
         if (FirestoreSyncService.isCloudConnected() || current.session.sessionToken.startsWith('cloud.')) {
           return;
         }
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          sendWsAuthCheck();
+          return;
+        }
         connectWebSocket();
         void verifySessionHeartbeat();
-      }, 5000);
+      }, 15000);
     }
   },
 
