@@ -46,13 +46,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'inbound',
       label: t('navInbound'),
       icon: ArrowDownLeft,
-      meta: 'Excel'
+      meta: null
     },
     {
       id: 'outbound',
       label: t('navOutbound'),
       icon: ArrowUpRight,
-      meta: 'Excel'
+      meta: null
     },
     {
       id: 'mgmer',
@@ -64,7 +64,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'osd',
       label: t('navOsd'),
       icon: FileWarning,
-      meta: t('sidebarBadgeNew')
+      meta: null
     },
     {
       id: 'report',
@@ -79,19 +79,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'warehouses',
       label: t('navWarehouses'),
       icon: Warehouse,
-      meta: 'Admin'
+      meta: null
     },
     {
       id: 'materials',
       label: t('navMaterials'),
       icon: Package,
-      meta: 'Admin'
+      meta: null
     },
     {
       id: 'users',
       label: t('navUsers'),
       icon: Users,
-      meta: 'Admin'
+      meta: null
     },
     {
       section: t('navGuideSection')
@@ -145,11 +145,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {item.meta && (
               <span
                 className={`text-[11px] font-medium shrink-0 ml-2 ${
-                  isActive
-                    ? 'text-blue-100'
-                    : item.meta === 'Admin'
-                      ? 'text-rose-600'
-                      : 'text-emerald-600'
+                  isActive ? 'text-blue-100' : 'text-emerald-600'
                 }`}
               >
                 {item.meta}
