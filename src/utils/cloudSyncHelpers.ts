@@ -1015,6 +1015,49 @@ export function shouldRunLocalBridgeAfterCloud(params: {
   return !params.hasCompletedInitialLocalSync;
 }
 
+export function resolveEffectiveSkipLocalServer(params: {
+  explicitSkipLocalServer?: boolean;
+  isCloudActive: boolean;
+  sessionToken?: string | null;
+}): boolean {
+  if (typeof params.explicitSkipLocalServer === 'boolean') {
+    return params.explicitSkipLocalServer;
+  }
+  return Boolean(
+    params.isCloudActive || (params.sessionToken && params.sessionToken.startsWith('cloud.'))
+  );
+}
+
+export function selectDirtyItemsForDeltaPush<T extends { code?: string | null }>(params: {
+  items: T[];
+  dirtyCodes: ReadonlySet<string>;
+  overflow: boolean;
+  hasCompletedInitialLocalSync: boolean;
+  serverItemsCount: number;
+  hasTombstoneChanges?: boolean;
+  normalizeCode: (raw?: string | null) => string;
+}): { isDelta: boolean; itemsToPush: T[] } {
+  if (
+    params.hasCompletedInitialLocalSync &&
+    !params.overflow &&
+    params.serverItemsCount > 0 &&
+    (params.dirtyCodes.size > 0 || params.hasTombstoneChanges)
+  ) {
+    const filtered: T[] = [];
+    for (let i = 0; i < params.items.length; i++) {
+      const item = params.items[i];
+      const key = params.normalizeCode(item?.code);
+      if (key && params.dirtyCodes.has(key)) {
+        filtered.push(item);
+      }
+    }
+    if (filtered.length > 0 || params.hasTombstoneChanges) {
+      return { isDelta: true, itemsToPush: filtered };
+    }
+  }
+  return { isDelta: false, itemsToPush: params.items };
+}
+
 export function shouldQueueReconcileDuringAuthTransition(options?: {
   trigger?: 'mutation' | 'remote' | 'startup' | 'manual';
   forceManifestRefresh?: boolean;

@@ -274,6 +274,7 @@ async function idbGetAll(db: IDBDatabase): Promise<Map<string, any>> {
 // Gom nhiều thao tác ghi đĩa liên tục vào 1 IDB Transaction duy nhất
 // ============================================================================
 const idbBatchQueue = new Map<string, any>();
+const idbDeleteQueue = new Set<string>();
 let isIdbBatchFlushing = false;
 let idbBatchScheduled = false;
 let activeBatchPromise: Promise<void> | null = null;
@@ -304,7 +305,7 @@ async function executeIdbBatchFlush(): Promise<void> {
     }
   }
 
-  if (idbBatchQueue.size === 0) return;
+  if (idbBatchQueue.size === 0 && idbDeleteQueue.size === 0) return;
 
   isIdbBatchFlushing = true;
   const p = (async () => {
@@ -312,13 +313,16 @@ async function executeIdbBatchFlush(): Promise<void> {
       const db = await openIDB();
       if (!db) {
         idbBatchQueue.clear();
+        idbDeleteQueue.clear();
         return;
       }
 
       const entries = Array.from(idbBatchQueue.entries());
+      const deletes = Array.from(idbDeleteQueue.values());
       idbBatchQueue.clear();
+      idbDeleteQueue.clear();
 
-      if (entries.length === 0) return;
+      if (entries.length === 0 && deletes.length === 0) return;
 
       await new Promise<void>((resolve) => {
         let settled = false;
@@ -341,6 +345,9 @@ async function executeIdbBatchFlush(): Promise<void> {
           for (let i = 0; i < entries.length; i++) {
             store.put(entries[i][1], entries[i][0]);
           }
+          for (let i = 0; i < deletes.length; i++) {
+            store.delete(deletes[i]);
+          }
           tx.oncomplete = finish;
           tx.onerror = (err) => {
             console.warn('IDB batch transaction error:', err);
@@ -357,7 +364,7 @@ async function executeIdbBatchFlush(): Promise<void> {
       });
     } finally {
       isIdbBatchFlushing = false;
-      if (idbBatchQueue.size > 0) {
+      if (idbBatchQueue.size > 0 || idbDeleteQueue.size > 0) {
         scheduleIdbBatchFlush(0);
       }
     }
@@ -376,13 +383,22 @@ async function executeIdbBatchFlush(): Promise<void> {
 }
 
 function idbPut(key: string, value: any): Promise<void> {
+  idbDeleteQueue.delete(key);
   idbBatchQueue.set(key, value);
+  scheduleIdbBatchFlush(16);
+  return activeBatchPromise || Promise.resolve();
+}
+
+function idbDelete(key: string): Promise<void> {
+  idbBatchQueue.delete(key);
+  idbDeleteQueue.add(key);
   scheduleIdbBatchFlush(16);
   return activeBatchPromise || Promise.resolve();
 }
 
 function idbPutBatch(entries: Array<[string, any]>): Promise<void> {
   for (let i = 0; i < entries.length; i++) {
+    idbDeleteQueue.delete(entries[i][0]);
     idbBatchQueue.set(entries[i][0], entries[i][1]);
   }
   scheduleIdbBatchFlush(16);
@@ -391,6 +407,7 @@ function idbPutBatch(entries: Array<[string, any]>): Promise<void> {
 
 async function idbClear(): Promise<void> {
   idbBatchQueue.clear();
+  idbDeleteQueue.clear();
   const db = await openIDB();
   if (!db) return;
   await new Promise<void>((resolve) => {
@@ -1665,10 +1682,38 @@ export const StorageService = {
     return isHydrated;
   },
 
+  getAuxCache<T>(key: string): T | null {
+    if (!key) return null;
+    if (memoryCache.has(key)) {
+      const v = memoryCache.get(key);
+      return v === undefined ? null : (v as T);
+    }
+    return null;
+  },
+
+  setAuxCache<T>(key: string, value: T): void {
+    if (!key) return;
+    memoryCache.set(key, value);
+    void idbPut(key, value);
+  },
+
+  removeAuxCache(key: string): void {
+    if (!key) return;
+    memoryCache.delete(key);
+    void idbDelete(key);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(key);
+      }
+    } catch {
+      // ignore
+    }
+  },
+
   async flush(): Promise<void> {
     // Xả toàn bộ hàng đợi ghi IndexedDB gộp (drain coalescing queue) với giới hạn vòng lặp & timeout cho di động
     let drainAttempts = 0;
-    while ((idbBatchQueue.size > 0 || isIdbBatchFlushing) && drainAttempts < 5) {
+    while ((idbBatchQueue.size > 0 || idbDeleteQueue.size > 0 || isIdbBatchFlushing) && drainAttempts < 5) {
       drainAttempts++;
       await executeIdbBatchFlush();
     }
@@ -2331,6 +2376,7 @@ export const StorageService = {
     const candidates = buildLatestMaterialsFromReceipts(inbounds, outbounds);
     let added = 0;
     let updated = 0;
+    const touchedMaterialCodes: string[] = [];
     const now = Date.now();
 
     candidates.forEach((cand, cKey) => {
@@ -2375,6 +2421,7 @@ export const StorageService = {
         dedupedActive.push(newMat);
         added++;
         changed = true;
+        touchedMaterialCodes.push(cKey);
       } else {
         const curr = dedupedActive[existIdx];
         const currTs = Number(curr.updatedAt) || 0;
@@ -2413,7 +2460,7 @@ export const StorageService = {
               : curr.notes;
 
           const needTombBump = forceRefresh && currTombTs >= currTs;
-          const fieldsDiff =
+          const coreFieldsDiff =
             nextName !== curr.name ||
             nextUnit !== curr.unit ||
             nextCategory !== curr.category ||
@@ -2424,8 +2471,15 @@ export const StorageService = {
             nextManufacturer !== (curr.manufacturer || '') ||
             nextSupplier !== (curr.supplier || '') ||
             nextUnitWeightKg !== (Number(curr.unitWeightKg) || 0) ||
-            nextSpecification !== (curr.specification || '') ||
-            nextNotes !== (curr.notes || '');
+            nextSpecification !== (curr.specification || '');
+          const autoSourceFlipOnly =
+            isAutoNote &&
+            !cand.latestItemNote &&
+            Boolean(curr.notes) &&
+            isAutoSyncedMaterialNote(nextNotes);
+          const noteDiff =
+            nextNotes !== (curr.notes || '') && !(autoSourceFlipOnly && !coreFieldsDiff);
+          const fieldsDiff = coreFieldsDiff || noteDiff;
 
           if (fieldsDiff || needTombBump) {
             const nextUpdatedAt = isRemoteSync
@@ -2452,6 +2506,7 @@ export const StorageService = {
             };
             updated++;
             changed = true;
+            touchedMaterialCodes.push(cKey);
           }
         } else if (!isRemoteSync) {
           // Trường hợp Admin vừa chỉnh tay danh mục sau ngày lập phiếu: chỉ điền bổ sung các trường đang trống
@@ -2489,6 +2544,7 @@ export const StorageService = {
             };
             updated++;
             changed = true;
+            touchedMaterialCodes.push(cKey);
           }
         }
       }
@@ -2510,7 +2566,10 @@ export const StorageService = {
         notifySubscribers();
       }
       if (options?.emitMutation === true) {
-        emitLocalMutation('materials');
+        emitLocalMutation(
+          'materials',
+          touchedMaterialCodes.length > 0 ? touchedMaterialCodes : undefined
+        );
       }
     }
 

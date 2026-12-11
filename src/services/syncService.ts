@@ -42,6 +42,8 @@ import {
 import {
   shouldQueueReconcileDuringAuthTransition,
   shouldRunLocalBridgeAfterCloud,
+  resolveEffectiveSkipLocalServer,
+  selectDirtyItemsForDeltaPush,
   shouldUpdateLastSyncTimestamp,
   evaluatePreSyncCheck,
   shouldSkipAutoCloudActivity,
@@ -186,12 +188,17 @@ let activeReconcilePromise: Promise<{
 let pushOsdInFlightPromise: Promise<{ success: boolean; error?: string }> | null = null;
 let isVerifyingSession = false;
 let authTransitionCount = 0;
+const MAX_TRACKED_DIRTY_LOCAL_MATERIAL_CODES = 1000;
 let metaDirty = false;
 let materialsDirty = false;
 let localReceiptsDirty = false;
+const dirtyLocalMaterialCodes = new Set<string>();
+let dirtyLocalMaterialCodesOverflow = false;
+let localMaterialTombstonesDirty = false;
 let hasCompletedInitialLocalSync = false;
 let lastKnownServerRev = 0;
 let lastPulledMaterialsRev = 0;
+let lastKnownLocalMaterialsDigest = '';
 let lastInteractionCheckMs = 0;
 let lastLocalMutationTimestamp = 0;
 let wsFailCount = 0;
@@ -1224,6 +1231,7 @@ async function pullAllMaterials(): Promise<void> {
   let offset = 0;
   let hasMore = true;
   let latestRev = lastPulledMaterialsRev;
+  let latestDigest = lastKnownLocalMaterialsDigest;
 
   while (hasMore) {
     const page = await fetchJson<{
@@ -1231,6 +1239,7 @@ async function pullAllMaterials(): Promise<void> {
       total: number;
       hasMore: boolean;
       materialsRevision: number;
+      materialsDigest?: string;
     }>(`/api/sync/materials?offset=${offset}&limit=${PULL_MATERIAL_PAGE_SIZE}`);
 
     if (page.items && page.items.length > 0) {
@@ -1240,23 +1249,51 @@ async function pullAllMaterials(): Promise<void> {
       break;
     }
     latestRev = page.materialsRevision;
+    if (page.materialsDigest) {
+      latestDigest = page.materialsDigest;
+    }
     hasMore = page.hasMore;
   }
 
   lastPulledMaterialsRev = latestRev;
+  if (latestDigest) {
+    lastKnownLocalMaterialsDigest = latestDigest;
+  }
 }
 
-async function pushAllMaterialsChunked(): Promise<void> {
-  const mats = StorageService.getMaterials();
+async function pushAllMaterialsChunked(
+  serverMaterialsCount = 0,
+  preselectedItems?: MaterialItem[]
+): Promise<void> {
+  const allMats = StorageService.getMaterials();
   const tombstones = StorageService.getTombstones();
+  const hasMatTombstones = Object.keys(tombstones.materials).length > 0;
+  const itemsToPush =
+    preselectedItems ||
+    selectDirtyItemsForDeltaPush({
+      items: allMats,
+      dirtyCodes: dirtyLocalMaterialCodes,
+      overflow: dirtyLocalMaterialCodesOverflow,
+      hasCompletedInitialLocalSync,
+      serverItemsCount: serverMaterialsCount,
+      hasTombstoneChanges: localMaterialTombstonesDirty,
+      normalizeCode: normKey
+    }).itemsToPush;
 
-  if (mats.length === 0 && Object.keys(tombstones.materials).length === 0) {
+  if (itemsToPush.length === 0 && !hasMatTombstones) {
     materialsDirty = false;
+    dirtyLocalMaterialCodes.clear();
+    dirtyLocalMaterialCodesOverflow = false;
+    localMaterialTombstonesDirty = false;
     return;
   }
 
-  if (mats.length === 0) {
-    const res = await fetchJson<{ materialsRevision: number; serverRevision: number }>('/api/sync/materials', {
+  if (itemsToPush.length === 0) {
+    const res = await fetchJson<{
+      materialsRevision: number;
+      materialsDigest?: string;
+      serverRevision: number;
+    }>('/api/sync/materials', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1267,29 +1304,41 @@ async function pushAllMaterialsChunked(): Promise<void> {
       })
     });
     lastPulledMaterialsRev = res.materialsRevision;
+    if (res.materialsDigest) lastKnownLocalMaterialsDigest = res.materialsDigest;
     lastKnownServerRev = Math.max(lastKnownServerRev, res.serverRevision);
     materialsDirty = false;
+    dirtyLocalMaterialCodes.clear();
+    dirtyLocalMaterialCodesOverflow = false;
+    localMaterialTombstonesDirty = false;
     return;
   }
 
-  const totalChunks = Math.ceil(mats.length / PUSH_ITEM_CHUNK_SIZE);
+  const totalChunks = Math.ceil(itemsToPush.length / PUSH_ITEM_CHUNK_SIZE);
   for (let c = 0; c < totalChunks; c++) {
-    const slice = mats.slice(c * PUSH_ITEM_CHUNK_SIZE, (c + 1) * PUSH_ITEM_CHUNK_SIZE);
+    const slice = itemsToPush.slice(c * PUSH_ITEM_CHUNK_SIZE, (c + 1) * PUSH_ITEM_CHUNK_SIZE);
     const isLast = c === totalChunks - 1;
-    const res = await fetchJson<{ materialsRevision: number; serverRevision: number }>('/api/sync/materials', {
+    const res = await fetchJson<{
+      materialsRevision: number;
+      materialsDigest?: string;
+      serverRevision: number;
+    }>('/api/sync/materials', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         clientId: CLIENT_ID,
         items: slice,
-        tombstones: c === 0 ? tombstones.materials : undefined,
+        tombstones: c === 0 && (localMaterialTombstonesDirty || !hasCompletedInitialLocalSync) ? tombstones.materials : undefined,
         suppressBroadcast: !isLast
       })
     });
     lastPulledMaterialsRev = res.materialsRevision;
+    if (res.materialsDigest) lastKnownLocalMaterialsDigest = res.materialsDigest;
     lastKnownServerRev = Math.max(lastKnownServerRev, res.serverRevision);
   }
   materialsDirty = false;
+  dirtyLocalMaterialCodes.clear();
+  dirtyLocalMaterialCodesOverflow = false;
+  localMaterialTombstonesDirty = false;
 }
 
 async function reconcileLocalServerOnly(options?: {
@@ -1463,19 +1512,35 @@ async function reconcileLocalServerOnly(options?: {
 
   const currentMatsSnapshot = StorageService.getMaterials();
   const prePullMatDigestSnapshot = computeMaterialsDigest(currentMatsSnapshot);
+  const remoteMaterialsChanged =
+    !hasCompletedInitialLocalSync ||
+    !lastKnownLocalMaterialsDigest ||
+    manifest.materialsDigest !== lastKnownLocalMaterialsDigest;
   const willPullMaterials =
     manifest.materialsCount > 0 &&
-    (currentMatsSnapshot.length === 0 || prePullMatDigestSnapshot !== manifest.materialsDigest);
+    (currentMatsSnapshot.length === 0 ||
+      (remoteMaterialsChanged && prePullMatDigestSnapshot !== manifest.materialsDigest));
   if (willPullMaterials) {
     localTransferTracker.setPhaseExpected(
       `${passPrefix}_mat_pull`,
       Math.max(512, manifest.materialsCount * 240)
     );
   }
-  if (materialsDirty) {
+  const matPushPlan = materialsDirty
+    ? selectDirtyItemsForDeltaPush({
+        items: currentMatsSnapshot,
+        dirtyCodes: dirtyLocalMaterialCodes,
+        overflow: dirtyLocalMaterialCodesOverflow,
+        hasCompletedInitialLocalSync,
+        serverItemsCount: manifest.materialsCount,
+        hasTombstoneChanges: localMaterialTombstonesDirty,
+        normalizeCode: normKey
+      })
+    : null;
+  if (materialsDirty && matPushPlan) {
     localTransferTracker.setPhaseExpected(
       `${passPrefix}_mat_push`,
-      Math.max(512, currentMatsSnapshot.length * 240)
+      Math.max(512, matPushPlan.itemsToPush.length * 240)
     );
   }
 
@@ -1600,15 +1665,23 @@ async function reconcileLocalServerOnly(options?: {
 
   const currentMats = StorageService.getMaterials();
   const prePullMatDigest = computeMaterialsDigest(currentMats);
-  if (manifest.materialsCount > 0 && (currentMats.length === 0 || prePullMatDigest !== manifest.materialsDigest)) {
+  if (
+    manifest.materialsCount > 0 &&
+    (currentMats.length === 0 ||
+      (remoteMaterialsChanged && prePullMatDigest !== manifest.materialsDigest))
+  ) {
     options?.onWorkDetected?.();
     await runTrackedLocalPhase(`${passPrefix}_mat_pull`, () => pullAllMaterials());
     pulledChanges = true;
+  } else if (manifest.materialsDigest) {
+    lastKnownLocalMaterialsDigest = manifest.materialsDigest;
   }
 
   if (materialsDirty) {
     options?.onWorkDetected?.();
-    await runTrackedLocalPhase(`${passPrefix}_mat_push`, () => pushAllMaterialsChunked());
+    await runTrackedLocalPhase(`${passPrefix}_mat_push`, () =>
+      pushAllMaterialsChunked(manifest.materialsCount)
+    );
     materialsDirty = false;
   }
 
@@ -1755,6 +1828,11 @@ async function reconcileInternal(options?: {
   const hasRemoteManifestChanges = FirestoreSyncService.hasUnappliedRemoteChanges();
   const isCloudActive =
     FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser();
+  const effectiveSkipLocalServer = resolveEffectiveSkipLocalServer({
+    explicitSkipLocalServer: options?.skipLocalServer,
+    isCloudActive,
+    sessionToken: bootSess?.session.sessionToken
+  });
 
   const preCheck = evaluatePreSyncCheck({
     lastSyncTimestamp,
@@ -1835,16 +1913,19 @@ async function reconcileInternal(options?: {
           metaDirty = false;
           materialsDirty = false;
           localReceiptsDirty = false;
+          dirtyLocalMaterialCodes.clear();
+          dirtyLocalMaterialCodesOverflow = false;
+          localMaterialTombstonesDirty = false;
           if (!pulledChanges && !pushedChanges) {
             hasCompletedInitialLocalSync = true;
           }
         } else if (cloudRes.errorMessage) {
           syncError = cloudRes.errorMessage;
         }
-        // Chỉ bắc cầu sang máy chủ cục bộ /api/sync nếu thực sự có delta dữ liệu hoặc Cloud chưa thành công ở lần đầu
+        // Khi đang dùng phiên Google Cloud Firestore: bỏ qua cầu nối /api/sync để tránh đẩy lại toàn bộ dữ liệu lên container Cloud Run tạm thời
         if (
           shouldRunLocalBridgeAfterCloud({
-            skipLocalServer: options?.skipLocalServer,
+            skipLocalServer: effectiveSkipLocalServer,
             cloudSuccess: cloudRes.ok,
             pulledChanges,
             pushedChanges,
@@ -1931,7 +2012,7 @@ async function reconcileInternal(options?: {
             pendingForceManifestRefresh = false;
             void reconcileInternal({
               forceManifestRefresh: followUpForce,
-              skipLocalServer: options?.skipLocalServer,
+              skipLocalServer: effectiveSkipLocalServer,
               followUpDepth: (options?.followUpDepth || 0) + 1
             });
           } else {
@@ -1966,7 +2047,7 @@ async function reconcileInternal(options?: {
                 if (!FirestoreSyncService.isConnectionPaused()) {
                   void reconcileInternal({
                     trigger: 'startup',
-                    skipLocalServer: options?.skipLocalServer,
+                    skipLocalServer: effectiveSkipLocalServer,
                     forceManifestRefresh: true
                   });
                 }
@@ -2337,8 +2418,29 @@ export const SyncService = {
       lastLocalMutationTimestamp = Date.now();
       if (kind === 'materials') {
         materialsDirty = true;
+        if (details?.tombstones) {
+          localMaterialTombstonesDirty = true;
+        }
+        if (!dirtyLocalMaterialCodesOverflow) {
+          if (Array.isArray(codes) && codes.length > 0) {
+            for (let i = 0; i < codes.length; i++) {
+              const k = normKey(codes[i]);
+              if (k) dirtyLocalMaterialCodes.add(k);
+            }
+            if (dirtyLocalMaterialCodes.size > MAX_TRACKED_DIRTY_LOCAL_MATERIAL_CODES) {
+              dirtyLocalMaterialCodesOverflow = true;
+              dirtyLocalMaterialCodes.clear();
+            }
+          } else {
+            dirtyLocalMaterialCodesOverflow = true;
+            dirtyLocalMaterialCodes.clear();
+          }
+        }
       } else if (kind === 'meta' || kind === 'osd') {
         metaDirty = true;
+        if (details?.tombstones) {
+          localMaterialTombstonesDirty = true;
+        }
       } else if (kind === 'inbound' || kind === 'outbound') {
         localReceiptsDirty = true;
       }

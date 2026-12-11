@@ -24,6 +24,8 @@ import {
   withAsyncTimeout,
   isLocalTimeoutError,
   shouldRunLocalBridgeAfterCloud,
+  resolveEffectiveSkipLocalServer,
+  selectDirtyItemsForDeltaPush,
   shouldQueueReconcileDuringAuthTransition,
   shouldUpdateLastSyncTimestamp,
   getAdaptiveCloudFetchConfig,
@@ -1899,5 +1901,100 @@ describe('cloudSyncHelpers', () => {
       targetUserMatchedLocally: false
     });
     assert.equal(flags.pullUsers, true);
+  });
+
+  it('resolveEffectiveSkipLocalServer defaults to skipping local bridge in Cloud mode to avoid 40MB full re-uploads', () => {
+    const skipForActiveCloud = resolveEffectiveSkipLocalServer({
+      isCloudActive: true,
+      sessionToken: 'local-123'
+    });
+    assert.equal(skipForActiveCloud, true);
+    assert.equal(
+      shouldRunLocalBridgeAfterCloud({
+        skipLocalServer: skipForActiveCloud,
+        cloudSuccess: true,
+        pulledChanges: false,
+        pushedChanges: true,
+        hasCompletedInitialLocalSync: false
+      }),
+      false
+    );
+
+    assert.equal(
+      resolveEffectiveSkipLocalServer({
+        isCloudActive: false,
+        sessionToken: 'cloud.uid-abc'
+      }),
+      true
+    );
+    assert.equal(
+      resolveEffectiveSkipLocalServer({
+        isCloudActive: false,
+        sessionToken: 'sess-local-123'
+      }),
+      false
+    );
+    assert.equal(
+      resolveEffectiveSkipLocalServer({
+        explicitSkipLocalServer: false,
+        isCloudActive: true,
+        sessionToken: 'cloud.uid-abc'
+      }),
+      false
+    );
+  });
+
+  it('selectDirtyItemsForDeltaPush selects only modified materials after initial sync', () => {
+    const mats = [
+      { code: 'VT-001', name: 'Pipe A' },
+      { code: 'VT-002', name: 'Valve B' },
+      { code: 'VT-003', name: 'Flange C' }
+    ];
+    const norm = (s?: string | null) => String(s || '').trim().toUpperCase();
+
+    const deltaRes = selectDirtyItemsForDeltaPush({
+      items: mats,
+      dirtyCodes: new Set(['VT-002']),
+      overflow: false,
+      hasCompletedInitialLocalSync: true,
+      serverItemsCount: 3,
+      normalizeCode: norm
+    });
+    assert.equal(deltaRes.isDelta, true);
+    assert.deepEqual(deltaRes.itemsToPush, [{ code: 'VT-002', name: 'Valve B' }]);
+
+    const initialRes = selectDirtyItemsForDeltaPush({
+      items: mats,
+      dirtyCodes: new Set(['VT-002']),
+      overflow: false,
+      hasCompletedInitialLocalSync: false,
+      serverItemsCount: 3,
+      normalizeCode: norm
+    });
+    assert.equal(initialRes.isDelta, false);
+    assert.equal(initialRes.itemsToPush.length, 3);
+
+    const overflowRes = selectDirtyItemsForDeltaPush({
+      items: mats,
+      dirtyCodes: new Set(['VT-002']),
+      overflow: true,
+      hasCompletedInitialLocalSync: true,
+      serverItemsCount: 3,
+      normalizeCode: norm
+    });
+    assert.equal(overflowRes.isDelta, false);
+    assert.equal(overflowRes.itemsToPush.length, 3);
+
+    const tombOnlyRes = selectDirtyItemsForDeltaPush({
+      items: mats,
+      dirtyCodes: new Set(),
+      overflow: false,
+      hasCompletedInitialLocalSync: true,
+      serverItemsCount: 3,
+      hasTombstoneChanges: true,
+      normalizeCode: norm
+    });
+    assert.equal(tombOnlyRes.isDelta, true);
+    assert.deepEqual(tombOnlyRes.itemsToPush, []);
   });
 });

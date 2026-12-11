@@ -232,9 +232,10 @@ const RECEIPT_PUSH_WAVE_SIZE = 20;
 const ACTIVE_SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 giờ bảo vệ toàn vẹn phiên
 
 const KNOWN_CLOUD_PATHS_KEY = `vtp_known_cloud_paths_v1_${WORKSPACE_ID}`;
-const MAX_PERSISTED_KNOWN_PATHS = 8000;
+const MAX_PERSISTED_KNOWN_PATHS = 30000;
 const knownExistingPaths = new Set<string>();
 let knownExistingPathsUid: string | null = null;
+let knownExistingPathsHydratedFromIdbUid: string | null = null;
 const stateListeners = new Set<(state: CloudSyncSnapshotState) => void>();
 
 const initialManualCloudPaused = readManualCloudPauseFlag();
@@ -422,10 +423,20 @@ interface ReceiptIndexCache {
   chunkIndexByCode: Map<string, number>;
 }
 
+interface PersistedReceiptIndexCache {
+  uid: string;
+  domainDigest: string;
+  chunkCount: number;
+  entries: Array<[string, CloudReceiptIndexEntry]>;
+  chunkIndexByCode: Array<[string, number]>;
+}
+
 let cloudInboundIndexCache: ReceiptIndexCache | null = null;
 let cloudOutboundIndexCache: ReceiptIndexCache | null = null;
 let ramChunkDigests: Record<string, string> = {};
 let ramChunkDigestsUid: string | null = null;
+let hydratedCheckpointFromIdbUid: string | null = null;
+let hydratedIndexCachesFromIdbUid: string | null = null;
 
 interface CloudSyncCheckpoint {
   uid: string;
@@ -447,6 +458,8 @@ interface CloudSyncCheckpoint {
 }
 
 const CLOUD_CHECKPOINT_KEY = `vtp_cloud_sync_checkpoint_v1_${WORKSPACE_ID}`;
+const CLOUD_INBOUND_INDEX_CACHE_KEY = `vtp_cloud_in_idx_cache_v1_${WORKSPACE_ID}`;
+const CLOUD_OUTBOUND_INDEX_CACHE_KEY = `vtp_cloud_out_idx_cache_v1_${WORKSPACE_ID}`;
 const PENDING_OUTBOX_KEY = `vtp_cloud_pending_outbox_v1_${WORKSPACE_ID}`;
 
 function readPendingOutbox(): CloudPendingOutbox {
@@ -523,13 +536,70 @@ function clearSyncedOutboxDomains(
 
 hydrateOutboxIntoRamFlags();
 
+function getReceiptIndexCacheStorageKey(kind: 'inbound' | 'outbound'): string {
+  return kind === 'inbound' ? CLOUD_INBOUND_INDEX_CACHE_KEY : CLOUD_OUTBOUND_INDEX_CACHE_KEY;
+}
+
+function persistReceiptIndexCache(
+  kind: 'inbound' | 'outbound',
+  cache: ReceiptIndexCache | null
+): void {
+  if (!cache || !cache.uid || !StorageService.isHydratedReady()) return;
+  const payload: PersistedReceiptIndexCache = {
+    uid: cache.uid,
+    domainDigest: cache.domainDigest,
+    chunkCount: cache.chunkCount,
+    entries: Array.from(cache.entries.entries()),
+    chunkIndexByCode: Array.from(cache.chunkIndexByCode.entries())
+  };
+  StorageService.setAuxCache(getReceiptIndexCacheStorageKey(kind), payload);
+}
+
+function restoreReceiptIndexCacheFromIdb(
+  kind: 'inbound' | 'outbound',
+  uid: string
+): ReceiptIndexCache | null {
+  if (!uid || !StorageService.isHydratedReady()) return null;
+  const raw = StorageService.getAuxCache<PersistedReceiptIndexCache>(
+    getReceiptIndexCacheStorageKey(kind)
+  );
+  if (!raw || raw.uid !== uid || !Array.isArray(raw.entries)) {
+    return null;
+  }
+  try {
+    return {
+      uid: raw.uid,
+      domainDigest: String(raw.domainDigest || ''),
+      chunkCount: Number(raw.chunkCount) || 0,
+      entries: new Map(raw.entries),
+      chunkIndexByCode: new Map(Array.isArray(raw.chunkIndexByCode) ? raw.chunkIndexByCode : [])
+    };
+  } catch {
+    return null;
+  }
+}
+
 function readCloudSyncCheckpoint(uid?: string | null): CloudSyncCheckpoint | null {
   if (typeof window === 'undefined' || !uid) return null;
+  if (StorageService.isHydratedReady()) {
+    const idbCp = StorageService.getAuxCache<CloudSyncCheckpoint>(CLOUD_CHECKPOINT_KEY);
+    if (idbCp && idbCp.uid === uid) {
+      return idbCp;
+    }
+  }
   try {
     const raw = window.localStorage.getItem(CLOUD_CHECKPOINT_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CloudSyncCheckpoint;
     if (!parsed || parsed.uid !== uid) return null;
+    if (StorageService.isHydratedReady()) {
+      StorageService.setAuxCache(CLOUD_CHECKPOINT_KEY, parsed);
+      try {
+        window.localStorage.removeItem(CLOUD_CHECKPOINT_KEY);
+      } catch {
+        // ignore
+      }
+    }
     return parsed;
   } catch {
     return null;
@@ -538,6 +608,15 @@ function readCloudSyncCheckpoint(uid?: string | null): CloudSyncCheckpoint | nul
 
 function writeCloudSyncCheckpoint(cp: CloudSyncCheckpoint): void {
   if (typeof window === 'undefined' || !cp.uid) return;
+  if (StorageService.isHydratedReady()) {
+    StorageService.setAuxCache(CLOUD_CHECKPOINT_KEY, cp);
+    try {
+      window.localStorage.removeItem(CLOUD_CHECKPOINT_KEY);
+    } catch {
+      // ignore
+    }
+    return;
+  }
   try {
     window.localStorage.setItem(CLOUD_CHECKPOINT_KEY, JSON.stringify(cp));
   } catch {
@@ -547,19 +626,39 @@ function writeCloudSyncCheckpoint(cp: CloudSyncCheckpoint): void {
 
 function clearCloudSyncCheckpoint(): void {
   if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.removeItem(CLOUD_CHECKPOINT_KEY);
-    window.localStorage.removeItem(KNOWN_CLOUD_PATHS_KEY);
-  } catch {
-    // ignore
-  }
+  StorageService.removeAuxCache(CLOUD_CHECKPOINT_KEY);
+  StorageService.removeAuxCache(KNOWN_CLOUD_PATHS_KEY);
+  StorageService.removeAuxCache(CLOUD_INBOUND_INDEX_CACHE_KEY);
+  StorageService.removeAuxCache(CLOUD_OUTBOUND_INDEX_CACHE_KEY);
+  hydratedCheckpointFromIdbUid = null;
+  hydratedIndexCachesFromIdbUid = null;
+  knownExistingPathsHydratedFromIdbUid = null;
 }
 
 function loadKnownExistingPaths(uid?: string | null): void {
   if (typeof window === 'undefined' || !uid) return;
-  if (knownExistingPathsUid === uid) return;
-  knownExistingPaths.clear();
-  knownExistingPathsUid = uid;
+  const idbReady = StorageService.isHydratedReady();
+  if (knownExistingPathsUid === uid && (!idbReady || knownExistingPathsHydratedFromIdbUid === uid)) {
+    return;
+  }
+  if (knownExistingPathsUid !== uid) {
+    knownExistingPaths.clear();
+    knownExistingPathsUid = uid;
+  }
+  if (idbReady) {
+    knownExistingPathsHydratedFromIdbUid = uid;
+    const idbParsed = StorageService.getAuxCache<{ uid?: string; paths?: string[] }>(KNOWN_CLOUD_PATHS_KEY);
+    if (idbParsed && idbParsed.uid === uid && Array.isArray(idbParsed.paths)) {
+      const start = Math.max(0, idbParsed.paths.length - MAX_PERSISTED_KNOWN_PATHS);
+      for (let i = start; i < idbParsed.paths.length; i++) {
+        const p = idbParsed.paths[i];
+        if (typeof p === 'string' && p) {
+          knownExistingPaths.add(p);
+        }
+      }
+      return;
+    }
+  }
   try {
     const raw = window.localStorage.getItem(KNOWN_CLOUD_PATHS_KEY);
     if (!raw) return;
@@ -572,6 +671,17 @@ function loadKnownExistingPaths(uid?: string | null): void {
           knownExistingPaths.add(p);
         }
       }
+      if (idbReady) {
+        StorageService.setAuxCache(KNOWN_CLOUD_PATHS_KEY, {
+          uid,
+          paths: parsed.paths.slice(start)
+        });
+        try {
+          window.localStorage.removeItem(KNOWN_CLOUD_PATHS_KEY);
+        } catch {
+          // ignore
+        }
+      }
     }
   } catch {
     // ignore
@@ -580,13 +690,22 @@ function loadKnownExistingPaths(uid?: string | null): void {
 
 function persistKnownExistingPaths(uid?: string | null): void {
   if (typeof window === 'undefined' || !uid) return;
-  try {
-    let arr = Array.from(knownExistingPaths);
-    if (arr.length > MAX_PERSISTED_KNOWN_PATHS) {
-      arr = arr.slice(arr.length - MAX_PERSISTED_KNOWN_PATHS);
-      knownExistingPaths.clear();
-      for (const p of arr) knownExistingPaths.add(p);
+  let arr = Array.from(knownExistingPaths);
+  if (arr.length > MAX_PERSISTED_KNOWN_PATHS) {
+    arr = arr.slice(arr.length - MAX_PERSISTED_KNOWN_PATHS);
+    knownExistingPaths.clear();
+    for (const p of arr) knownExistingPaths.add(p);
+  }
+  if (StorageService.isHydratedReady()) {
+    StorageService.setAuxCache(KNOWN_CLOUD_PATHS_KEY, { uid, paths: arr });
+    try {
+      window.localStorage.removeItem(KNOWN_CLOUD_PATHS_KEY);
+    } catch {
+      // ignore
     }
+    return;
+  }
+  try {
     window.localStorage.setItem(KNOWN_CLOUD_PATHS_KEY, JSON.stringify({ uid, paths: arr }));
   } catch {
     // ignore storage quota errors
@@ -597,6 +716,19 @@ function hydrateRamStateFromCheckpoint(uid?: string | null): CloudSyncCheckpoint
   hydrateOutboxIntoRamFlags();
   if (!uid) return null;
   loadKnownExistingPaths(uid);
+  const idbReady = StorageService.isHydratedReady();
+  if (idbReady && hydratedIndexCachesFromIdbUid !== uid) {
+    hydratedIndexCachesFromIdbUid = uid;
+    if (!cloudInboundIndexCache || cloudInboundIndexCache.uid !== uid) {
+      const restoredIn = restoreReceiptIndexCacheFromIdb('inbound', uid);
+      if (restoredIn) cloudInboundIndexCache = restoredIn;
+    }
+    if (!cloudOutboundIndexCache || cloudOutboundIndexCache.uid !== uid) {
+      const restoredOut = restoreReceiptIndexCacheFromIdb('outbound', uid);
+      if (restoredOut) cloudOutboundIndexCache = restoredOut;
+    }
+  }
+
   const cp = readCloudSyncCheckpoint(uid);
   if (!cp) {
     if (ramChunkDigestsUid !== uid) {
@@ -622,9 +754,15 @@ function hydrateRamStateFromCheckpoint(uid?: string | null): CloudSyncCheckpoint
   if (!lastSyncedOsdDigest && cp.osdDigest) {
     lastSyncedOsdDigest = cp.osdDigest;
   }
-  if (ramChunkDigestsUid !== uid) {
-    ramChunkDigests = cp.chunkDigests && typeof cp.chunkDigests === 'object' ? { ...cp.chunkDigests } : {};
+  if (ramChunkDigestsUid !== uid || (idbReady && hydratedCheckpointFromIdbUid !== uid)) {
+    const cpDigests =
+      cp.chunkDigests && typeof cp.chunkDigests === 'object' ? cp.chunkDigests : {};
+    ramChunkDigests =
+      ramChunkDigestsUid === uid ? { ...cpDigests, ...ramChunkDigests } : { ...cpDigests };
     ramChunkDigestsUid = uid;
+    if (idbReady) {
+      hydratedCheckpointFromIdbUid = uid;
+    }
   }
   return cp;
 }
@@ -632,6 +770,9 @@ function hydrateRamStateFromCheckpoint(uid?: string | null): CloudSyncCheckpoint
 function resetCloudSessionCaches(clearStorage = false): void {
   knownExistingPaths.clear();
   knownExistingPathsUid = null;
+  knownExistingPathsHydratedFromIdbUid = null;
+  hydratedCheckpointFromIdbUid = null;
+  hydratedIndexCachesFromIdbUid = null;
   workspaceReadyPromise = null;
   workspaceReadyUid = null;
   verifiedWorkspaceUid = null;
@@ -3882,6 +4023,7 @@ async function pullReceiptIndexMap(
     };
     if (kind === 'inbound') cloudInboundIndexCache = cacheObj;
     else cloudOutboundIndexCache = cacheObj;
+    persistReceiptIndexCache(kind, cacheObj);
   }
 
   return { entries, chunkIndexByCode };
@@ -6833,6 +6975,20 @@ export const FirestoreSyncService = {
           outboundTombCount: Object.keys(finalTombs.outbound || {}).length,
           chunkDigests: { ...ramChunkDigests }
         });
+        if (
+          cloudInboundIndexCache &&
+          cloudInboundIndexCache.uid === fbUser.uid &&
+          (!manifestMutated || pushedDomains.inbound)
+        ) {
+          persistReceiptIndexCache('inbound', cloudInboundIndexCache);
+        }
+        if (
+          cloudOutboundIndexCache &&
+          cloudOutboundIndexCache.uid === fbUser.uid &&
+          (!manifestMutated || pushedDomains.outbound)
+        ) {
+          persistReceiptIndexCache('outbound', cloudOutboundIndexCache);
+        }
         persistKnownExistingPaths(fbUser.uid);
 
         if (shouldSyncPrefs) {
