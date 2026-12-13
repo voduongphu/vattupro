@@ -2166,10 +2166,12 @@ function connectWebSocket(force = false): void {
   if (typeof window === 'undefined') return;
   const currentSess = getStoredUnifiedSession();
   if (
+    !currentSess ||
+    currentSess.session.sessionToken.startsWith('static-') ||
+    currentSess.session.sessionToken.startsWith('cloud.') ||
     FirestoreSyncService.isCloudConnected() ||
     FirestoreSyncService.hasAuthenticatedCloudUser() ||
-    FirestoreSyncService.isConnectionPaused() ||
-    Boolean(currentSess?.session.sessionToken.startsWith('cloud.'))
+    FirestoreSyncService.isConnectionPaused()
   ) {
     return;
   }
@@ -2598,6 +2600,10 @@ export const SyncService = {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       updateNetworkStatus(false);
       return false;
+    }
+    if (FirestoreSyncService.isCloudConnected()) {
+      updateNetworkStatus(true);
+      return true;
     }
     try {
       const controller = new AbortController();

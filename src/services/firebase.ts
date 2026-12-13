@@ -56,11 +56,9 @@ export function isInIframe(): boolean {
 
 function createFastFirestore(): Firestore {
   try {
-    // Trên điện thoại di động / mạng 4G / proxy NAT, ép dùng Long-Polling ngay từ đầu giúp tránh treo 8-15 giây khi dò WebChannel;
-    // trên máy tính vẫn giữ auto-detect để tối ưu độ trễ WebChannel.
-    const settings = isLikelyMobileDevice()
-      ? { experimentalForceLongPolling: true }
-      : { experimentalAutoDetectLongPolling: true };
+    // Dùng Long-Polling trực tiếp trong môi trường trình duyệt (điện thoại, iframe preview, mạng 4G, proxy NAT)
+    // để tránh lỗi WebChannel stream (`code=unavailable`) khiến Firestore chuyển nhầm sang trạng thái offline ngay lần kết nối đầu.
+    const settings = { experimentalForceLongPolling: true };
     return initializeFirestore(app, settings, firebaseConfig.firestoreDatabaseId);
   } catch {
     return getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -72,11 +70,22 @@ export const db = createFastFirestore();
 
 async function testConnection(): Promise<void> {
   if (typeof window === 'undefined') return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      // Retry once after a short delay in case the browser/iframe network stack was still warming up on boot
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      try {
+        await getDocFromServer(doc(db, 'test', 'connection'));
+      } catch (retryError) {
+        if (retryError instanceof Error && retryError.message.includes('the client is offline')) {
+          console.error('Please check your Firebase configuration.');
+        }
+      }
     }
   }
 }
