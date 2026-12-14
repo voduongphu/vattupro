@@ -8,6 +8,14 @@ import {
 } from '../types/inventory';
 import { roundQty, sumInboundItems, sumOutboundItems } from '../utils/additiveMerge';
 import { numberToVietnameseMoneyWords } from '../utils/vietnameseMoneyWords';
+import {
+  getInboundReceiptCodeColPriority,
+  getOutboundIssueCodeColPriority,
+  getRequestNoColPriority,
+  getSheetMetaVoucherCodePriority,
+  isSheetMetaRequestNoLabel,
+  normalizeOutboundItemRowPycVsIssueCode
+} from '../utils/outboundVoucherRepair';
 
 export type ExcelProgressCallback = (percent: number, processedRows: number, totalRows: number) => void;
 
@@ -887,6 +895,7 @@ interface SheetVoucherMeta {
 // Bóc tách thông tin đầu phiếu nếu người dùng import trực tiếp từ tờ Phiếu Nhập/Xuất Kho Excel (có phần tiêu đề phía trên bảng)
 function extractSheetVoucherMeta(rows: any[][], headerIdx: number): SheetVoucherMeta {
   const meta: SheetVoucherMeta = {};
+  let metaCodePriority = 0;
   if (headerIdx <= 0) return meta;
 
   const findNextNonEmptyInRow = (row: any[], fromCol: number): string => {
@@ -937,12 +946,18 @@ function extractSheetVoucherMeta(rows: any[][], headerIdx: number): SheetVoucher
         meta.date = formatExcelDate(text);
       }
 
-      if (
-        !meta.code &&
-        (norm.startsWith('sophieu') || norm.startsWith('maphieu') || norm === 'so')
-      ) {
+      if (isSheetMetaRequestNoLabel(norm)) {
+        if (!meta.requestNo) {
+          const val = extractAfterColonOrNextCell(row, c, text);
+          if (val && val.length <= 60) meta.requestNo = val;
+        }
+      } else if (getSheetMetaVoucherCodePriority(norm) > metaCodePriority) {
+        const prio = getSheetMetaVoucherCodePriority(norm);
         const val = extractAfterColonOrNextCell(row, c, text);
-        if (val && val.length <= 40) meta.code = val;
+        if (val && val.length <= 40) {
+          meta.code = val;
+          metaCodePriority = prio;
+        }
       } else if (!meta.inboundType && (norm.startsWith('hinhthucnhap') || norm.startsWith('loainhap'))) {
         const val = extractAfterColonOrNextCell(row, c, text);
         const parsedType = normalizeInboundTypeCell(val);
@@ -969,12 +984,6 @@ function extractSheetVoucherMeta(rows: any[][], headerIdx: number): SheetVoucher
       } else if (!meta.contractNo && (norm.startsWith('hopdong') || norm.startsWith('sohopdong'))) {
         const val = extractAfterColonOrNextCell(row, c, text);
         if (val) meta.contractNo = val;
-      } else if (
-        !meta.requestNo &&
-        (norm.startsWith('dexuatso') || norm.startsWith('sopyc') || norm.startsWith('sodexuat'))
-      ) {
-        const val = extractAfterColonOrNextCell(row, c, text);
-        if (val) meta.requestNo = val;
       } else if (
         !meta.notes &&
         (norm.startsWith('noidung') || norm.startsWith('lydoxuat'))
@@ -1214,13 +1223,13 @@ export async function parseInboundExcel(
   const classifyInboundCol = (norm: string): InboundCol | null => {
     if (!norm || norm === 'stt' || norm === 'no') return null;
     if (norm.includes('sochungtugoc')) return null;
-    if (norm.includes('maphieunhap') || norm.includes('sophieunhap') || norm.includes('maphieu') || norm.includes('sophieu') || norm.includes('sochungtu') || norm.includes('receiptcode')) return 'receiptCode';
+    if (getRequestNoColPriority(norm) > 0) return 'requestNo';
+    if (getInboundReceiptCodeColPriority(norm) > 0) return 'receiptCode';
     if (norm.includes('ngaynhapkho') || norm.includes('ngaynhap') || norm.includes('ngaylap') || norm.includes('ngaychungtu') || (norm.includes('ngay') && !norm.includes('denngay')) || norm.includes('receiptdate')) return 'receiptDate';
     if (norm.includes('hinhthucnhap') || norm.includes('loainhap') || norm.includes('loaiphieunhap') || norm === 'inboundtype') return 'inboundType';
     if (norm === 'bophan' || norm.includes('bophanduan') || norm.includes('department')) return 'departmentName';
     if (norm.includes('nguoigiao') || norm.includes('donvigiao') || norm.includes('deliverer')) return 'delivererName';
     if (norm.includes('hopdong') || norm.includes('sohopdong') || norm.includes('contract')) return 'contractNo';
-    if (norm.includes('dexuatso') || norm.includes('sodexuat') || norm === 'dexuat' || norm.includes('requestno')) return 'requestNo';
     if (norm === 'noidung' || norm.includes('noidungnhap')) return 'receiptNotes';
     if (norm.includes('soxe') || norm.includes('phuongtien') || norm.includes('biensoxe') || norm.includes('drivervehicle')) return 'driverVehicleNo';
     if (
@@ -1284,6 +1293,30 @@ export async function parseInboundExcel(
     if (colMap[c] === 'quantity' && c !== bestQtyCol) {
       colMap[c] = null;
     }
+  }
+
+  let bestReceiptCodeCol = -1;
+  let bestReceiptCodePriority = 0;
+  let bestInboundReqCol = -1;
+  let bestInboundReqPriority = 0;
+  for (let c = 0; c < colMap.length; c++) {
+    if (colMap[c] === 'receiptCode') {
+      const prio = getInboundReceiptCodeColPriority(normalizedHeaders[c]);
+      if (prio > bestReceiptCodePriority) {
+        bestReceiptCodePriority = prio;
+        bestReceiptCodeCol = c;
+      }
+    } else if (colMap[c] === 'requestNo') {
+      const prio = getRequestNoColPriority(normalizedHeaders[c]);
+      if (prio > bestInboundReqPriority) {
+        bestInboundReqPriority = prio;
+        bestInboundReqCol = c;
+      }
+    }
+  }
+  for (let c = 0; c < colMap.length; c++) {
+    if (colMap[c] === 'receiptCode' && c !== bestReceiptCodeCol) colMap[c] = null;
+    if (colMap[c] === 'requestNo' && c !== bestInboundReqCol) colMap[c] = null;
   }
 
   const totalDataRows = Math.max(1, rows.length - dataStartIdx);
@@ -1430,14 +1463,14 @@ export async function parseOutboundExcel(
 
   const classifyOutboundCol = (norm: string): OutboundCol | null => {
     if (!norm || norm === 'stt' || norm === 'no') return null;
-    if (norm.includes('maphieuxuat') || norm.includes('sophieuxuat') || norm.includes('maphieu') || norm.includes('sophieu') || norm.includes('sochungtu') || norm.includes('issuecode')) return 'issueCode';
+    if (getRequestNoColPriority(norm) > 0) return 'requestNo';
+    if (getOutboundIssueCodeColPriority(norm) > 0) return 'issueCode';
     if (norm.includes('ngayxuatkho') || norm.includes('ngayxuat') || norm.includes('ngaylap') || norm.includes('ngaychungtu') || (norm.includes('ngay') && !norm.includes('denngay')) || norm.includes('issuedate')) return 'issueDate';
     if (norm.includes('hinhthucxuat') || norm.includes('loaixuat') || norm.includes('loaiphieuxuat') || norm === 'outboundtype') return 'outboundType';
     if (norm === 'bophan' || norm.includes('bophanduan')) return 'departmentName';
     if (norm.includes('tenduan') || norm.includes('duan') || norm.includes('congtrinh') || norm.includes('project')) return 'projectName';
     if (norm === 'nguoinhan' || norm === 'hotennguoinhan' || norm === 'recipientname') return 'recipientName';
     if (norm.includes('donvitonhom') || norm.includes('tonhom') || norm.includes('doithicong') || norm.includes('donvinhan') || norm.includes('bophannhan') || norm.includes('nguoinhandoithicong') || norm.includes('recipient')) return 'recipientDepartment';
-    if (norm.includes('sopyc') || norm.includes('pyc') || norm.includes('pdx') || norm.includes('dexuat') || norm.includes('requestno')) return 'requestNo';
     if (norm.includes('lydoxuat') || norm === 'lydo' || norm === 'noidung') return 'issueNotes';
     if (norm.includes('xuattukho') || norm.includes('khoxuat') || norm.includes('khotiepnhan') || norm.includes('tenkho') || norm === 'kho' || norm.includes('warehouse')) return 'warehouseName';
     if (norm.includes('packing') || norm.includes('sopackinglist') || norm === 'pl') return 'packingListNo';
@@ -1481,6 +1514,30 @@ export async function parseOutboundExcel(
     if (colMap[c] === 'quantity' && c !== bestQtyCol) {
       colMap[c] = null;
     }
+  }
+
+  let bestIssueCodeCol = -1;
+  let bestIssueCodePriority = 0;
+  let bestOutboundReqCol = -1;
+  let bestOutboundReqPriority = 0;
+  for (let c = 0; c < colMap.length; c++) {
+    if (colMap[c] === 'issueCode') {
+      const prio = getOutboundIssueCodeColPriority(normalizedHeaders[c]);
+      if (prio > bestIssueCodePriority) {
+        bestIssueCodePriority = prio;
+        bestIssueCodeCol = c;
+      }
+    } else if (colMap[c] === 'requestNo') {
+      const prio = getRequestNoColPriority(normalizedHeaders[c]);
+      if (prio > bestOutboundReqPriority) {
+        bestOutboundReqPriority = prio;
+        bestOutboundReqCol = c;
+      }
+    }
+  }
+  for (let c = 0; c < colMap.length; c++) {
+    if (colMap[c] === 'issueCode' && c !== bestIssueCodeCol) colMap[c] = null;
+    if (colMap[c] === 'requestNo' && c !== bestOutboundReqCol) colMap[c] = null;
   }
 
   const totalDataRows = Math.max(1, rows.length - dataStartIdx);
@@ -1527,6 +1584,8 @@ export async function parseOutboundExcel(
       continue;
     }
 
+    normalizeOutboundItemRowPycVsIssueCode(item);
+
     if (!item.issueCode && sheetMeta.code) item.issueCode = sheetMeta.code;
     if (!item.issueDate && sheetMeta.date) item.issueDate = sheetMeta.date;
     if (!item.outboundType && sheetMeta.outboundType) item.outboundType = sheetMeta.outboundType;
@@ -1536,6 +1595,8 @@ export async function parseOutboundExcel(
     if (!item.requestNo && sheetMeta.requestNo) item.requestNo = sheetMeta.requestNo;
     if (!item.issueNotes && sheetMeta.notes) item.issueNotes = sheetMeta.notes;
     if (!item.warehouseName && sheetMeta.warehouseName) item.warehouseName = sheetMeta.warehouseName;
+
+    normalizeOutboundItemRowPycVsIssueCode(item);
 
     item.batchCode = item.batchCode ? String(item.batchCode).trim() : '';
     if (item.packageNo) item.packageNo = String(item.packageNo).trim();

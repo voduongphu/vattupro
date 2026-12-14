@@ -109,7 +109,10 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
         totalWeight: 0,
         totalQty: 0,
         detectedSlipCount: 0,
-        sampleSlips: [] as string[]
+        sampleSlips: [] as string[],
+        matchedExistingSlipCount: 0,
+        pycGroupCount: 0,
+        samplePycs: [] as string[]
       };
     }
 
@@ -117,22 +120,53 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
     let totalQty = 0;
     const slipSet = new Set<string>();
     const sampleSlips: string[] = [];
+    const pycSet = new Set<string>();
+    const samplePycs: string[] = [];
+
+    const existingSlipKeys = new Set<string>();
+    if (type === 'outbound') {
+      const existingOut = StorageService.getOutboundReceipts();
+      for (let i = 0; i < existingOut.length; i++) {
+        const k = String(existingOut[i].issueCode || '').trim().toUpperCase();
+        if (k) existingSlipKeys.add(k);
+      }
+    }
 
     const sourceRows =
       type === 'outbound' && outboundValidation
         ? outboundValidation.validRows.map((entry) => entry.row)
         : parsedRows;
 
+    let matchedExistingSlipCount = 0;
+    const seenExistingSlips = new Set<string>();
+
     for (let i = 0; i < sourceRows.length; i++) {
       const r = sourceRows[i];
       if (type !== 'materials') {
         totalWeight += Number(r.weightKg) || 0;
         totalQty += Number(r.quantity) || 0;
-        const code = type === 'inbound' ? r.receiptCode : r.issueCode;
-        if (code && !slipSet.has(code)) {
-          slipSet.add(code);
-          if (sampleSlips.length < 8) {
-            sampleSlips.push(code);
+        const code = String(type === 'inbound' ? r.receiptCode || '' : r.issueCode || '').trim();
+        if (code) {
+          const codeKey = code.toUpperCase();
+          if (!slipSet.has(codeKey)) {
+            slipSet.add(codeKey);
+            if (sampleSlips.length < 8) {
+              sampleSlips.push(code);
+            }
+          }
+          if (type === 'outbound' && existingSlipKeys.has(codeKey) && !seenExistingSlips.has(codeKey)) {
+            seenExistingSlips.add(codeKey);
+            matchedExistingSlipCount++;
+          }
+        }
+        const reqNo = String(r.requestNo || '').trim();
+        if (reqNo) {
+          const reqKey = reqNo.toUpperCase();
+          if (!pycSet.has(reqKey)) {
+            pycSet.add(reqKey);
+            if (samplePycs.length < 6) {
+              samplePycs.push(reqNo);
+            }
           }
         }
       }
@@ -142,7 +176,10 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
       totalWeight: Math.round(totalWeight * 100) / 100,
       totalQty: Math.round(totalQty * 10000) / 10000,
       detectedSlipCount: slipSet.size,
-      sampleSlips
+      sampleSlips,
+      matchedExistingSlipCount,
+      pycGroupCount: pycSet.size,
+      samplePycs
     };
   }, [parsedRows, type, outboundValidation]);
 
@@ -724,11 +761,26 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                               ? ` ... (+${(summaryStats.detectedSlipCount - summaryStats.sampleSlips.length).toLocaleString('vi-VN')} phiếu khác)`
                               : ''}
                           </span>
-                          . Hệ thống sẽ tự động tạo <strong>{summaryStats.detectedSlipCount.toLocaleString('vi-VN')}</strong> phiếu {type === 'inbound' ? 'nhập kho' : 'xuất kho'} tương ứng.
+                          . Hệ thống sẽ tự động tạo/cập nhật <strong>{summaryStats.detectedSlipCount.toLocaleString('vi-VN')}</strong> phiếu {type === 'inbound' ? 'nhập kho' : 'xuất kho'} tương ứng
+                          {type === 'outbound' && summaryStats.matchedExistingSlipCount > 0 ? (
+                            <> (<strong className="text-amber-700">{summaryStats.matchedExistingSlipCount.toLocaleString('vi-VN')} số phiếu đã tồn tại</strong> — chỉ bổ sung dòng mới theo mã phiếu)</>
+                          ) : null}
+                          .
+                        </>
+                      ) : type === 'outbound' && summaryStats.pycGroupCount > 0 ? (
+                        <>
+                          Nhận diện <strong>{summaryStats.pycGroupCount.toLocaleString('vi-VN')}</strong> số PYC/PĐX ({' '}
+                          <span className="font-mono font-semibold text-blue-700">
+                            {summaryStats.samplePycs.join(', ')}
+                            {summaryStats.pycGroupCount > summaryStats.samplePycs.length
+                              ? ` ... (+${(summaryStats.pycGroupCount - summaryStats.samplePycs.length).toLocaleString('vi-VN')})`
+                              : ''}
+                          </span>
+                          ) và chưa có cột Số Phiếu Xuất riêng. Hệ thống sẽ <strong>tự sinh mã Số Phiếu Xuất (PX-...)</strong> và lưu tách riêng Số PYC/PĐX.
                         </>
                       ) : (
                         <>
-                          File chưa có cột Số phiếu. Hệ thống sẽ <strong>tự động sinh mã phiếu</strong> theo kho và Packing List cho từng nhóm mặt hàng.
+                          File chưa có cột Số phiếu. Hệ thống sẽ <strong>tự động sinh mã phiếu</strong> theo kho{type === 'outbound' ? ', số PYC' : ''} và Packing List cho từng nhóm mặt hàng.
                         </>
                       )}
                     </span>
@@ -736,7 +788,9 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                   <span className="text-[11px] font-semibold bg-white px-2 py-0.5 rounded border border-slate-200 shrink-0">
                     {summaryStats.detectedSlipCount > 0
                       ? `Tự tạo ${summaryStats.detectedSlipCount.toLocaleString('vi-VN')} phiếu`
-                      : 'Tự sinh mã phiếu'}
+                      : summaryStats.pycGroupCount > 0 && type === 'outbound'
+                        ? `Tự sinh ${summaryStats.pycGroupCount.toLocaleString('vi-VN')} mã PX`
+                        : 'Tự sinh mã phiếu'}
                   </span>
                 </div>
               )}

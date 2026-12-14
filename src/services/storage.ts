@@ -42,6 +42,7 @@ import {
   cleanupLegacyInboundReceipts,
   cleanupLegacyOutboundReceipts
 } from '../utils/batchPackageCleanup';
+import { repairConfusedOutboundReceipts } from '../utils/outboundVoucherRepair';
 import { incrementVersionVector } from '../utils/versionVector';
 import {
   MAX_LOCAL_LOGIN_HISTORY,
@@ -3016,6 +3017,7 @@ export const StorageService = {
   },
 
   // Dọn sạch dữ liệu cũ: bỏ các Mã lô bị ứng dụng cũ tự sao chép từ Số kiện (Package No.)
+  // và tách/khử trùng các phiếu xuất bị nhầm lẫn Số Phiếu Xuất với Số PYC vật tư
   cleanupLegacyBatchFromPackage(options?: {
     bumpTimestamp?: number;
     emitMutation?: boolean;
@@ -3024,6 +3026,7 @@ export const StorageService = {
     const rawInbounds = getItem<InboundReceipt[]>(STORAGE_KEYS.INBOUND, []);
     const rawOutbounds = getItem<OutboundReceipt[]>(STORAGE_KEYS.OUTBOUND, []);
     const materials = getItem<MaterialItem[]>(STORAGE_KEYS.MATERIALS, []);
+    const warehouses = getItem<Warehouse[]>(STORAGE_KEYS.WAREHOUSES, []);
 
     const inClean = cleanupLegacyInboundReceipts(rawInbounds, {
       bumpTimestamp: options?.bumpTimestamp
@@ -3036,11 +3039,43 @@ export const StorageService = {
     const outClean = cleanupLegacyOutboundReceipts(rawOutbounds, effectiveInbounds, materials, {
       bumpTimestamp: options?.bumpTimestamp
     });
-    if (outClean.changed) {
-      this.saveOutboundReceipts(outClean.receipts);
+    const effectiveAfterBatchClean = outClean.changed ? outClean.receipts : rawOutbounds;
+
+    const repairNow =
+      options?.bumpTimestamp && options.bumpTimestamp > 0 ? options.bumpTimestamp : Date.now();
+    const outVoucherRepair = repairConfusedOutboundReceipts(
+      effectiveAfterBatchClean,
+      warehouses,
+      { nowTs: repairNow }
+    );
+
+    const finalOutbounds = outVoucherRepair.changed
+      ? outVoucherRepair.receipts
+      : effectiveAfterBatchClean;
+    const outboundChanged = outClean.changed || outVoucherRepair.changed;
+
+    if (outboundChanged) {
+      this.saveOutboundReceipts(finalOutbounds);
     }
 
-    if (inClean.changed || outClean.changed) {
+    let tombstonesAdded = false;
+    if (outVoucherRepair.changed && outVoucherRepair.obsoleteTombstoneKeys.length > 0) {
+      const tombstones = this.getTombstones();
+      for (let i = 0; i < outVoucherRepair.obsoleteTombstoneKeys.length; i++) {
+        const key = outVoucherRepair.obsoleteTombstoneKeys[i];
+        if (!key) continue;
+        const prevTs = Number(tombstones.outbound[key]) || 0;
+        if (repairNow > prevTs) {
+          tombstones.outbound[key] = repairNow;
+          tombstonesAdded = true;
+        }
+      }
+      if (tombstonesAdded) {
+        this.saveTombstones(tombstones);
+      }
+    }
+
+    if (inClean.changed || outboundChanged) {
       inventoryVersion++;
       if (options?.notify) {
         notifySubscribers();
@@ -3049,16 +3084,27 @@ export const StorageService = {
         if (inClean.changed && inClean.changedCodes.length > 0) {
           emitLocalMutation('inbound', inClean.changedCodes);
         }
-        if (outClean.changed && outClean.changedCodes.length > 0) {
-          emitLocalMutation('outbound', outClean.changedCodes);
+        const mergedOutCodes = Array.from(
+          new Set([...outClean.changedCodes, ...outVoucherRepair.changedCodes])
+        );
+        if (outboundChanged && (mergedOutCodes.length > 0 || tombstonesAdded)) {
+          emitLocalMutation(
+            'outbound',
+            mergedOutCodes,
+            tombstonesAdded ? { tombstones: true } : undefined
+          );
         }
       }
     }
 
     return {
       inboundChanged: inClean.changed,
-      outboundChanged: outClean.changed,
-      cleanedItems: inClean.cleanedItemCount + outClean.cleanedItemCount
+      outboundChanged,
+      cleanedItems:
+        inClean.cleanedItemCount +
+        outClean.cleanedItemCount +
+        outVoucherRepair.repairedCount +
+        outVoucherRepair.deduplicatedCount
     };
   },
 
@@ -3115,9 +3161,31 @@ export const StorageService = {
       getItem<InboundReceipt[]>(STORAGE_KEYS.INBOUND, []),
       getItem<MaterialItem[]>(STORAGE_KEYS.MATERIALS, [])
     );
-    const outChanged = merged.changed || cleanedOut.changed;
+    const repairNow = Date.now();
+    const repairedOut = repairConfusedOutboundReceipts(
+      cleanedOut.receipts,
+      this.getWarehouses(),
+      { nowTs: repairNow }
+    );
+    if (repairedOut.changed && repairedOut.obsoleteTombstoneKeys.length > 0) {
+      let tombChanged = false;
+      for (let i = 0; i < repairedOut.obsoleteTombstoneKeys.length; i++) {
+        const key = repairedOut.obsoleteTombstoneKeys[i];
+        if (!key) continue;
+        const prevTs = Number(tombstones.outbound[key]) || 0;
+        if (repairNow > prevTs) {
+          tombstones.outbound[key] = repairNow;
+          tombChanged = true;
+        }
+      }
+      if (tombChanged) {
+        this.saveTombstones(tombstones);
+      }
+    }
+    const finalOutbounds = repairedOut.changed ? repairedOut.receipts : cleanedOut.receipts;
+    const outChanged = merged.changed || cleanedOut.changed || repairedOut.changed;
     if (outChanged) {
-      this.saveOutboundReceipts(cleanedOut.receipts);
+      this.saveOutboundReceipts(finalOutbounds);
     }
     const matSync = this.syncMaterialsFromReceipts({ fromRemoteSync: true });
     if (outChanged || matSync.changed) {

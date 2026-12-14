@@ -49,6 +49,12 @@ import {
   type OutboundValidatedRowEntry
 } from '../../utils/outboundImportValidation';
 import {
+  buildOutboundItemsContentSignature,
+  looksLikePycCode,
+  normalizeOutboundItemRowPycVsIssueCode
+} from '../../utils/outboundVoucherRepair';
+import { normalizePycGroupKey } from '../../utils/mgmerGenerator';
+import {
   applyExcelPasteToOutboundItems,
   parseExcelClipboardGrid,
   shouldHandleBulkExcelPaste,
@@ -1710,11 +1716,17 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
       return;
     }
 
+    const existingForAutoNumber = StorageService.getOutboundReceipts();
+    const existingCodeKeys = new Set(
+      existingForAutoNumber.map((r) => normKey(r.issueCode)).filter(Boolean)
+    );
+
     const groups = new Map<
       string,
       {
         warehouse: Warehouse;
         issueCode?: string;
+        hasExplicitIssueCode: boolean;
         issueDate?: string;
         outboundType?: 'issue' | 'transfer';
         departmentName?: string;
@@ -1729,21 +1741,44 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
 
     for (let i = 0; i < validationSummary.validRows.length; i++) {
       const entry = validationSummary.validRows[i];
-      const item = entry.row as any;
+      const normalizedRow: any = { ...entry.row };
+      normalizeOutboundItemRowPycVsIssueCode(normalizedRow);
+      const normalizedEntry: OutboundValidatedRowEntry =
+        normalizedRow.issueCode === (entry.row as any).issueCode &&
+        normalizedRow.requestNo === (entry.row as any).requestNo
+          ? entry
+          : { ...entry, row: normalizedRow };
+
+      const item = normalizedRow;
       const wh = entry.validation.resolvedWarehouse;
 
-      const rawCode = (item.issueCode || '').trim();
-      const customCode = rawCode || (item.packingListNo ? `PXK-${item.packingListNo.trim()}` : '');
+      const rawCode = String(item.issueCode || '').trim();
+      const cleanReq = String(item.requestNo || '').trim();
+      const cleanPl = String(item.packingListNo || '').trim();
+      const validPlForCode =
+        cleanPl && cleanPl.toUpperCase() !== 'N/A' && cleanPl.toUpperCase() !== 'PL-CHUA-RO'
+          ? cleanPl
+          : '';
+      const candidatePlCode = validPlForCode ? `PXK-${validPlForCode}` : '';
+      const usablePlCode =
+        !rawCode && !cleanReq && candidatePlCode && !existingCodeKeys.has(normKey(candidatePlCode))
+          ? candidatePlCode
+          : '';
+
+      const customCode = rawCode || usablePlCode;
       const rowType: 'issue' | 'transfer' = item.outboundType === 'transfer' ? 'transfer' : 'issue';
       const groupKey = rawCode
         ? `ISSUE_${rawCode.toUpperCase()}`
-        : `${wh.id}__${rowType}__${customCode || 'AUTO'}`;
+        : cleanReq
+          ? `${wh.id}__${rowType}__REQ_${cleanReq.toUpperCase()}`
+          : `${wh.id}__${rowType}__${customCode ? customCode.toUpperCase() : 'AUTO'}`;
 
       let currentGroup = groups.get(groupKey);
       if (!currentGroup) {
         currentGroup = {
           warehouse: wh,
-          issueCode: rawCode || customCode,
+          issueCode: customCode,
+          hasExplicitIssueCode: Boolean(rawCode),
           issueDate: item.issueDate,
           outboundType: item.outboundType === 'transfer' ? 'transfer' : item.outboundType === 'issue' ? 'issue' : undefined,
           departmentName: item.departmentName,
@@ -1756,6 +1791,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
         };
         groups.set(groupKey, currentGroup);
       } else {
+        if (rawCode) currentGroup.hasExplicitIssueCode = true;
         if (!currentGroup.issueDate && item.issueDate) currentGroup.issueDate = item.issueDate;
         if (item.outboundType === 'transfer') {
           currentGroup.outboundType = 'transfer';
@@ -1771,7 +1807,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
         if (!currentGroup.requestNo && item.requestNo) currentGroup.requestNo = item.requestNo;
         if (!currentGroup.notes && item.issueNotes) currentGroup.notes = item.issueNotes;
       }
-      currentGroup.entries.push(entry);
+      currentGroup.entries.push(normalizedEntry);
     }
 
     const todayIso = new Date().toISOString();
@@ -1781,13 +1817,14 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
     const userFullName = currentUser?.fullName || 'Võ Dương Phú';
     const actorUserCode = getCurrentUserIdentifier(currentUser) || userFullName;
     let createdCount = 0;
-    const existingForAutoNumber = StorageService.getOutboundReceipts();
+    let skippedDuplicateCount = 0;
     const newReceipts: OutboundReceipt[] = [];
 
     groups.forEach(
       ({
         warehouse: targetWh,
         issueCode: customCode,
+        hasExplicitIssueCode,
         issueDate: customDate,
         outboundType: customOutboundType,
         departmentName: customDeptHeader,
@@ -1800,16 +1837,10 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
       }) => {
         const first = whEntries[0]?.row as any;
         const normalizedGroupDate = formatExcelDate(customDate) || todayDate;
-        const generatedCode = customCode?.trim()
-          ? customCode.trim()
-          : generateNextOutboundVoucherCode(
-              [...newReceipts, ...existingForAutoNumber],
-              normalizedGroupDate,
-              targetWh
-            );
 
         const len = whEntries.length;
         const fullItems: OutboundItemDetail[] = new Array(len);
+        const itemSeeds: Array<{ sigSeed: string; occ: number }> = new Array(len);
         const occurrenceMap = new Map<string, number>();
 
         for (let idx = 0; idx < len; idx++) {
@@ -1846,9 +1877,10 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
           const sigSeed = `${matCode}|${batchVal}|${plNo}|${pkgNo}|${dwgNo}|${qty}|${weight}`;
           const occ = (occurrenceMap.get(sigSeed) || 0) + 1;
           occurrenceMap.set(sigSeed, occ);
+          itemSeeds[idx] = { sigSeed, occ };
 
           fullItems[idx] = {
-            id: buildDeterministicItemId('out', generatedCode, sigSeed, occ),
+            id: '',
             materialCode: matCode,
             materialName: matName || 'Vật tư xuất kho',
             unit: String(item.unit || meta?.unit || 'Ống').trim(),
@@ -1875,6 +1907,40 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
           };
         }
 
+        const trimmedReqNo = String(customReqNo || '').trim();
+        if (!hasExplicitIssueCode && trimmedReqNo) {
+          const reqKey = normalizePycGroupKey(trimmedReqNo);
+          const contentSig = buildOutboundItemsContentSignature(fullItems);
+          const alreadyExistsSamePycAndItems = existingForAutoNumber.some((ex) => {
+            const exReq = String(ex.requestNo || '').trim();
+            if (!exReq || normalizePycGroupKey(exReq) !== reqKey) return false;
+            const sameWh =
+              (ex.warehouseId && targetWh.id && ex.warehouseId === targetWh.id) ||
+              (ex.warehouseName &&
+                targetWh.name &&
+                normUserKey(ex.warehouseName) === normUserKey(targetWh.name));
+            if (!sameWh) return false;
+            return buildOutboundItemsContentSignature(ex.items) === contentSig;
+          });
+          if (alreadyExistsSamePycAndItems) {
+            skippedDuplicateCount++;
+            return;
+          }
+        }
+
+        const generatedCode = customCode?.trim()
+          ? customCode.trim()
+          : generateNextOutboundVoucherCode(
+              [...newReceipts, ...existingForAutoNumber],
+              normalizedGroupDate,
+              targetWh
+            );
+
+        for (let idx = 0; idx < len; idx++) {
+          const { sigSeed, occ } = itemSeeds[idx];
+          fullItems[idx].id = buildDeterministicItemId('out', generatedCode, sigSeed, occ);
+        }
+
         const sums = sumOutboundItems(fullItems);
         const normalizedIssueDate = formatExcelDate(customDate) || todayDate;
         const effectiveDeptHeader = customDeptHeader || customProj || '';
@@ -1886,7 +1952,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
           warehouseId: targetWh.id,
           warehouseName: targetWh.name,
           departmentName: effectiveDeptHeader,
-          requestNo: customReqNo || '',
+          requestNo: trimmedReqNo,
           outboundType: customOutboundType === 'transfer' ? 'transfer' : 'issue',
           projectName: customProj || effectiveDeptHeader,
           recipientDepartment: customDept || first?.recipientDepartment || 'Tổ thi công',
@@ -1904,6 +1970,16 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
       }
     );
 
+    if (newReceipts.length === 0) {
+      if (skippedDuplicateCount > 0) {
+        showToast(
+          `Không tạo thêm phiếu mới vì ${skippedDuplicateCount.toLocaleString('vi-VN')} nhóm phiếu theo PYC đã trùng khớp hoàn toàn với phiếu xuất kho hiện có.`,
+          'error'
+        );
+      }
+      return;
+    }
+
     StorageService.addOutboundReceipts(newReceipts);
 
     setSearchTerm('');
@@ -1913,13 +1989,17 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
     setCurrentPage(1);
 
     loadData();
+    const skippedNote =
+      skippedDuplicateCount > 0
+        ? ` Đã bỏ qua ${skippedDuplicateCount.toLocaleString('vi-VN')} nhóm trùng hoàn toàn với phiếu hiện có.`
+        : '';
     if (validationSummary.errorRowCount > 0) {
       showToast(
-        `Đã import ${newReceipts.length.toLocaleString('vi-VN')} phiếu xuất kho (${validationSummary.validCount.toLocaleString('vi-VN')} mục hàng hợp lệ). Đã bỏ qua ${validationSummary.errorRowCount.toLocaleString('vi-VN')} dòng (${validationSummary.errorCodeCount.toLocaleString('vi-VN')} mã lỗi chưa nhập kho hoặc không đủ tồn kho).`
+        `Đã import ${newReceipts.length.toLocaleString('vi-VN')} phiếu xuất kho (${validationSummary.validCount.toLocaleString('vi-VN')} mục hàng hợp lệ). Đã bỏ qua ${validationSummary.errorRowCount.toLocaleString('vi-VN')} dòng (${validationSummary.errorCodeCount.toLocaleString('vi-VN')} mã lỗi chưa nhập kho hoặc không đủ tồn kho).${skippedNote}`
       );
     } else {
       showToast(
-        `Đã import thành công ${newReceipts.length.toLocaleString('vi-VN')} phiếu xuất kho (${validationSummary.validCount.toLocaleString('vi-VN')} mục hàng)!`
+        `Đã import thành công ${newReceipts.length.toLocaleString('vi-VN')} phiếu xuất kho (${validationSummary.validCount.toLocaleString('vi-VN')} mục hàng)!${skippedNote}`
       );
     }
     void SyncService.syncNow();
@@ -1930,6 +2010,17 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
     const trimmedCode = issueCode.trim();
     if (!trimmedCode) {
       setFormError('Số phiếu xuất không được để trống.');
+      return;
+    }
+    if (looksLikePycCode(trimmedCode)) {
+      setFormError(
+        `Mã "${trimmedCode}" là Số PYC / Đề xuất vật tư. Vui lòng nhập Số Phiếu Xuất (ví dụ: PX-...) ở ô Số Phiếu Xuất và điền mã PYC vào ô Số PYC/PĐX.`
+      );
+      return;
+    }
+    const trimmedReqNo = formRequestNo.trim();
+    if (trimmedReqNo && normKey(trimmedCode) === normKey(trimmedReqNo)) {
+      setFormError('Số Phiếu Xuất không được trùng với Số PYC/PĐX.');
       return;
     }
     if (!editingReceipt && !recipientName.trim()) {
@@ -3078,8 +3169,11 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                             {r.requestNo}
                           </div>
                         ) : (
-                          <div className="font-mono text-slate-500 truncate max-w-[180px]" data-user-content="true">
-                            {plDisplay}
+                          <div className="text-slate-400 font-mono">—</div>
+                        )}
+                        {plDisplay && plDisplay !== 'N/A' && (
+                          <div className="text-[11px] text-slate-400 font-mono truncate max-w-[180px]" data-user-content="true">
+                            PL: {plDisplay}
                           </div>
                         )}
                         {r.notes && !r.notes.startsWith('Import thành công ') && (
