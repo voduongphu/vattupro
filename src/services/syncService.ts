@@ -203,6 +203,7 @@ let lastKnownLocalMaterialsDigest = '';
 let lastInteractionCheckMs = 0;
 let lastLocalMutationTimestamp = 0;
 let wsFailCount = 0;
+let wsEverOpened = false;
 let nextWsAllowedAtMs = 0;
 let ws: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1714,7 +1715,7 @@ async function reconcileInternal(options?: {
 
   if (
     shouldSkipAutoCloudActivity({
-      connectionPaused: FirestoreSyncService.isConnectionPaused(),
+      connectionPaused: FirestoreSyncService.isManualPaused(),
       isManualTrigger: options?.trigger === 'manual'
     })
   ) {
@@ -1733,7 +1734,7 @@ async function reconcileInternal(options?: {
   if (
     !shouldAllowBackgroundCloudSync({
       hasUnifiedSession: Boolean(getStoredUnifiedSession()),
-      connectionPaused: FirestoreSyncService.isConnectionPaused(),
+      connectionPaused: FirestoreSyncService.isManualPaused(),
       isManualTrigger: options?.trigger === 'manual',
       isInteractiveAuth: authTransitionCount > 0
     })
@@ -1830,12 +1831,15 @@ async function reconcileInternal(options?: {
     FirestoreSyncService.hasPendingLocalChanges();
   const remoteUpdatedAtMs = FirestoreSyncService.getLatestRemoteUpdatedAtMs();
   const hasRemoteManifestChanges = FirestoreSyncService.hasUnappliedRemoteChanges();
-  const isCloudActive =
-    FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser();
+  const isCloudPaused = FirestoreSyncService.isConnectionPaused();
+  const isCloudHealthy =
+    !isCloudPaused &&
+    (FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser());
   const effectiveSkipLocalServer = resolveEffectiveSkipLocalServer({
     explicitSkipLocalServer: options?.skipLocalServer,
-    isCloudActive,
-    sessionToken: bootSess?.session.sessionToken
+    isCloudActive: isCloudHealthy,
+    sessionToken: bootSess?.session.sessionToken,
+    cloudPaused: isCloudPaused
   });
 
   const preCheck = evaluatePreSyncCheck({
@@ -1848,13 +1852,14 @@ async function reconcileInternal(options?: {
       Boolean(options?.forceManifestRefresh) ||
       options?.trigger === 'manual' ||
       options?.trigger === 'startup' ||
-      !isCloudActive ||
+      options?.trigger === 'remote' ||
+      !isCloudHealthy ||
       !FirestoreSyncService.isRealtimeWorkspaceAttached()
   });
 
   if (!preCheck.shouldProceedWithSync) {
     return {
-      cloudSuccess: isCloudActive,
+      cloudSuccess: isCloudHealthy,
       localSuccess: false,
       pulledChanges: false,
       pushedChanges: false
@@ -1869,7 +1874,7 @@ async function reconcileInternal(options?: {
   const mySyncControlEpoch = syncControlEpoch;
   let spinnerActivated = false;
   const activateSpinner = () => {
-    if (mySyncControlEpoch !== syncControlEpoch || FirestoreSyncService.isConnectionPaused()) {
+    if (mySyncControlEpoch !== syncControlEpoch || FirestoreSyncService.isManualPaused()) {
       return;
     }
     if (!spinnerActivated) {
@@ -1897,9 +1902,10 @@ async function reconcileInternal(options?: {
       // Đảm bảo xả sạch hàng đợi ghi đĩa cục bộ IndexedDB trước khi đọc và đẩy dữ liệu
       await StorageService.flush();
 
-      // 1. Ưu tiên đồng bộ 2 chiều thời gian thực qua Cloud Firestore cho mọi tài khoản Google đã xác thực (Admin & Nhân sự)
+      // 1. Ưu tiên đồng bộ 2 chiều thời gian thực qua Cloud Firestore khi Cloud không bị tạm dừng
       if (
         authTransitionCount === 0 &&
+        !FirestoreSyncService.isConnectionPaused() &&
         (FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser())
       ) {
         const cloudRes = await FirestoreSyncService.reconcileWithCloudDetailed({
@@ -1951,7 +1957,7 @@ async function reconcileInternal(options?: {
           cloudQuotaExceeded = true;
           syncError = getLastFirestoreQuotaMessage();
         }
-        // 2. Fallback đồng bộ máy chủ cục bộ /api/sync khi chưa kết nối Google Cloud
+        // 2. Fallback đồng bộ máy chủ ứng dụng (/api/sync + WebSocket) khi chưa kết nối hoặc Cloud đang tự động tạm dừng
         try {
           const localOnlyPulled = await reconcileLocalServerOnly({
             onWorkDetected: activateSpinner
@@ -1969,10 +1975,10 @@ async function reconcileInternal(options?: {
 
       if (
         shouldUpdateLastSyncTimestamp({
-          isCloudSession: isCloudActive,
+          isCloudSession: isCloudHealthy,
           cloudSuccess,
           localSuccess,
-          cloudQuotaExceeded
+          cloudQuotaExceeded: cloudQuotaExceeded && !localSuccess
         })
       ) {
         const latestRemoteTs = FirestoreSyncService.getLatestRemoteUpdatedAtMs();
@@ -1999,13 +2005,15 @@ async function reconcileInternal(options?: {
       }
 
       const isSuperseded = mySyncControlEpoch !== syncControlEpoch;
-      const isPausedNow = FirestoreSyncService.isConnectionPaused();
+      const isPausedNow = FirestoreSyncService.isManualPaused();
       if (isSuperseded) {
         // Bị thay thế bởi thao tác Bật/Tắt đồng bộ mới hơn -> không ghi đè trạng thái hay đặt lịch chạy tiếp
       } else {
         const shouldRunFollowUp =
           !isPausedNow &&
-          (pendingReconcile || (pendingRemoteReconcile && FirestoreSyncService.hasUnappliedRemoteChanges())) &&
+          (pendingReconcile ||
+            (pendingRemoteReconcile &&
+              (!isCloudHealthy || FirestoreSyncService.hasUnappliedRemoteChanges()))) &&
           (options?.followUpDepth || 0) < 2;
 
         if (shouldRunFollowUp) {
@@ -2035,7 +2043,7 @@ async function reconcileInternal(options?: {
             startupRetryAttempt = 0;
           } else {
             const isCloudSessionRecoveryNeeded =
-              isCloudActive &&
+              isCloudHealthy &&
               !cloudSuccess &&
               !cloudQuotaExceeded &&
               (options?.trigger === 'startup' || options?.trigger === 'manual' || options?.trigger === 'remote') &&
@@ -2048,7 +2056,7 @@ async function reconcileInternal(options?: {
               clearStartupRetryTimer();
               startupRetryTimer = setTimeout(() => {
                 startupRetryTimer = null;
-                if (!FirestoreSyncService.isConnectionPaused()) {
+                if (!FirestoreSyncService.isManualPaused()) {
                   void reconcileInternal({
                     trigger: 'startup',
                     skipLocalServer: effectiveSkipLocalServer,
@@ -2056,7 +2064,7 @@ async function reconcileInternal(options?: {
                   });
                 }
               }, delayMs);
-            } else if (cloudSuccess) {
+            } else if (cloudSuccess || localSuccess) {
               startupRetryAttempt = 0;
             }
           }
@@ -2080,7 +2088,7 @@ async function reconcileInternal(options?: {
 
 function schedulePush(delayMs = 350): void {
   if (pushDebounceTimer) clearTimeout(pushDebounceTimer);
-  if (FirestoreSyncService.isConnectionPaused()) {
+  if (FirestoreSyncService.isManualPaused()) {
     pushDebounceTimer = null;
     return;
   }
@@ -2199,7 +2207,7 @@ function connectWebSocket(force = false): void {
   ) {
     return;
   }
-  if (!force && wsFailCount >= 3) {
+  if (!force && !wsEverOpened && wsFailCount >= 3) {
     return;
   }
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
@@ -2216,6 +2224,7 @@ function connectWebSocket(force = false): void {
     ws = socket;
 
     socket.onopen = () => {
+      wsEverOpened = true;
       wsFailCount = 0;
       nextWsAllowedAtMs = 0;
       sendWsAuthCheck();
@@ -2316,11 +2325,12 @@ function connectWebSocket(force = false): void {
             inspectManifestActiveSessions(msg.activeSessions);
           }
           const currentSess = getStoredUnifiedSession();
-          const isCloudMode =
-            FirestoreSyncService.isCloudConnected() ||
-            FirestoreSyncService.hasAuthenticatedCloudUser() ||
-            Boolean(currentSess?.session.sessionToken.startsWith('cloud.'));
-          if (!isCloudMode) {
+          const isCloudHealthy =
+            !FirestoreSyncService.isConnectionPaused() &&
+            (FirestoreSyncService.isCloudConnected() ||
+              FirestoreSyncService.hasAuthenticatedCloudUser() ||
+              Boolean(currentSess?.session.sessionToken.startsWith('cloud.')));
+          if (!isCloudHealthy) {
             const srvRev = Number(msg.serverRevision) || 0;
             const matRev = Number(msg.materialsRevision) || 0;
             if (
@@ -2328,7 +2338,7 @@ function connectWebSocket(force = false): void {
               srvRev > lastKnownServerRev ||
               matRev > lastPulledMaterialsRev
             ) {
-              void reconcileInternal();
+              void reconcileInternal({ trigger: 'remote', forceManifestRefresh: true });
             }
           }
           return;
@@ -2338,7 +2348,7 @@ function connectWebSocket(force = false): void {
           if (msg.senderClientId && msg.senderClientId === CLIENT_ID) {
             return;
           }
-          void reconcileInternal();
+          void reconcileInternal({ trigger: 'remote', forceManifestRefresh: true });
         }
       } catch {
         // ignore malformed message
@@ -2355,13 +2365,16 @@ function connectWebSocket(force = false): void {
         return;
       }
       wsFailCount++;
-      if (wsFailCount >= 3) {
+      if (!wsEverOpened && wsFailCount >= 3) {
         if (reconnectTimer) clearTimeout(reconnectTimer);
         reconnectTimer = null;
         return;
       }
-      // Giãn cách thông minh cho môi trường Serverless (Vercel) không mở cổng WebSocket
-      const delayMs = wsFailCount <= 1 ? 3000 : 10000;
+      const delayMs = wsEverOpened
+        ? Math.min(30_000, 3000 * Math.pow(2, Math.min(wsFailCount - 1, 3)))
+        : wsFailCount <= 1
+          ? 3000
+          : 10000;
       nextWsAllowedAtMs = Date.now() + delayMs;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(() => connectWebSocket(true), delayMs);
@@ -2381,12 +2394,16 @@ function connectWebSocket(force = false): void {
       return;
     }
     wsFailCount++;
-    if (wsFailCount >= 3) {
+    if (!wsEverOpened && wsFailCount >= 3) {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       reconnectTimer = null;
       return;
     }
-    const delayMs = wsFailCount <= 1 ? 4000 : 12000;
+    const delayMs = wsEverOpened
+      ? Math.min(30_000, 3000 * Math.pow(2, Math.min(wsFailCount - 1, 3)))
+      : wsFailCount <= 1
+        ? 4000
+        : 12000;
     nextWsAllowedAtMs = Date.now() + delayMs;
     if (reconnectTimer) clearTimeout(reconnectTimer);
     reconnectTimer = setTimeout(() => connectWebSocket(true), delayMs);
@@ -2504,7 +2521,7 @@ export const SyncService = {
           (FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser())
         ) {
           void FirestoreSyncService.pushOsdRealtimeToCloud().catch(() => {});
-        } else if (!FirestoreSyncService.isConnectionPaused()) {
+        } else if (!FirestoreSyncService.isManualPaused()) {
           schedulePush(350);
         }
         return;
@@ -2533,14 +2550,12 @@ export const SyncService = {
         }
         connectWebSocket();
         sendWsAuthCheck();
-        if (FirestoreSyncService.isConnectionPaused()) {
-          return;
-        }
         const current = getStoredUnifiedSession();
         const isCloudMode =
-          FirestoreSyncService.isCloudConnected() ||
-          FirestoreSyncService.hasAuthenticatedCloudUser() ||
-          Boolean(current?.session.sessionToken.startsWith('cloud.'));
+          !FirestoreSyncService.isConnectionPaused() &&
+          (FirestoreSyncService.isCloudConnected() ||
+            FirestoreSyncService.hasAuthenticatedCloudUser() ||
+            Boolean(current?.session.sessionToken.startsWith('cloud.')));
         if (isCloudMode) {
           if (current && FirestoreSyncService.hasAuthenticatedCloudUser()) {
             const watchKey = resolveConsistentSessionKey({
@@ -2568,6 +2583,9 @@ export const SyncService = {
           return;
         }
         void verifySessionHeartbeat(true);
+        if (current && (!hasCompletedInitialLocalSync || !ws || ws.readyState !== WebSocket.OPEN)) {
+          void reconcileInternal({ trigger: 'startup', forceManifestRefresh: true });
+        }
       };
 
       document.addEventListener('visibilitychange', () => {
@@ -2581,11 +2599,12 @@ export const SyncService = {
       window.addEventListener('online', () => {
         updateNetworkStatus(true);
         resetWsReconnectBudget();
-        // Nếu Cloud đang tạm dừng thì không tự nối lại: người dùng chủ động nhấn nút "Đồng Bộ Cloud"
+        if (FirestoreSyncService.isManualPaused()) {
+          return;
+        }
         if (FirestoreSyncService.isConnectionPaused()) {
-          if (!FirestoreSyncService.isManualPaused()) {
-            connectWebSocket(true);
-          }
+          connectWebSocket(true);
+          void reconcileInternal({ trigger: 'startup', forceManifestRefresh: true });
           return;
         }
         wakeCheck();
@@ -2612,7 +2631,10 @@ export const SyncService = {
           return;
         }
         connectWebSocket();
-        if (FirestoreSyncService.isCloudConnected() || current.session.sessionToken.startsWith('cloud.')) {
+        if (
+          !FirestoreSyncService.isConnectionPaused() &&
+          (FirestoreSyncService.isCloudConnected() || current.session.sessionToken.startsWith('cloud.'))
+        ) {
           return;
         }
         void verifySessionHeartbeat();
@@ -2630,7 +2652,10 @@ export const SyncService = {
         }
         connectWebSocket();
         // Khi sử dụng Cloud Firestore: hoàn toàn đồng bộ theo sự kiện thay đổi (onSnapshot / mutation), không kiểm tra định kỳ HTTP
-        if (FirestoreSyncService.isCloudConnected() || current.session.sessionToken.startsWith('cloud.')) {
+        if (
+          !FirestoreSyncService.isConnectionPaused() &&
+          (FirestoreSyncService.isCloudConnected() || current.session.sessionToken.startsWith('cloud.'))
+        ) {
           return;
         }
         void verifySessionHeartbeat();
@@ -2724,18 +2749,20 @@ export const SyncService = {
       let cloudErrorMsg: string | undefined;
 
       const currentSess = getStoredUnifiedSession();
+      const isCloudPaused = FirestoreSyncService.isConnectionPaused();
       const isCloudSessionMode =
         FirestoreSyncService.isCloudConnected() ||
         FirestoreSyncService.hasAuthenticatedCloudUser() ||
         Boolean(currentSess?.session.sessionToken.startsWith('cloud.'));
+      const shouldTryCloud = Boolean(options?.requireCloud) || (isCloudSessionMode && !isCloudPaused);
 
       const syncTasks: Promise<any>[] = [
-        // Đồng bộ dữ liệu thay đổi theo từng miền (Cloud Firestore hoặc Server nội bộ)
+        // Đồng bộ dữ liệu thay đổi theo từng miền (Cloud Firestore hoặc Server nội bộ /api/sync + WebSocket)
         (async () => {
           try {
             const reconRes = await reconcileInternal({
               forceManifestRefresh: Boolean(options?.forceManifestRefresh),
-              skipLocalServer: isCloudSessionMode,
+              skipLocalServer: shouldTryCloud && !isCloudPaused,
               trigger: 'manual'
             });
             if (reconRes.cloudSuccess) cloudOk = true;
@@ -2748,8 +2775,8 @@ export const SyncService = {
         })()
       ];
 
-      // Chỉ đồng bộ thêm /api/sync/osd & nhịp tim HTTP khi không ở chế độ Cloud Firestore
-      if (!isCloudSessionMode) {
+      // Đồng bộ thêm /api/sync/osd & nhịp tim HTTP khi dùng chế độ máy chủ nội bộ hoặc khi Cloud đang tự động tạm dừng
+      if (!shouldTryCloud) {
         syncTasks.push(
           (async () => {
             try {
@@ -2810,6 +2837,7 @@ export const SyncService = {
       const latestCloudState = FirestoreSyncService.getState();
       const hitQuota =
         !cloudOk &&
+        (Boolean(options?.requireCloud) || !serverOk || !isCloudPaused) &&
         (cloudQuotaExceeded || Boolean(latestCloudState.quotaExceeded) || FirestoreSyncService.isQuotaExhausted());
 
       if (hitQuota) {
@@ -2825,7 +2853,7 @@ export const SyncService = {
         };
       }
 
-      if (!cloudOk && (isCloudSessionMode || options?.requireCloud)) {
+      if (!cloudOk && (Boolean(options?.requireCloud) || (isCloudSessionMode && !isCloudPaused))) {
         const errText =
           cloudErrorMsg ||
           latestCloudState.errorMessage ||
@@ -2842,7 +2870,10 @@ export const SyncService = {
 
       return {
         success: true,
-        message: `Đồng bộ dữ liệu & OSD thành công (${finalOsdCount} biên bản OSD, ${finalMatCount} vật tư)!`,
+        message:
+          !cloudOk && serverOk && isCloudPaused
+            ? `Đã đồng bộ dữ liệu & OSD qua máy chủ ứng dụng (${finalOsdCount} biên bản OSD, ${finalMatCount} vật tư).`
+            : `Đồng bộ dữ liệu & OSD thành công (${finalOsdCount} biên bản OSD, ${finalMatCount} vật tư)!`,
         cloudSynced: cloudOk,
         localSynced: serverOk,
         pulledChanges,
@@ -2877,6 +2908,7 @@ export const SyncService = {
     pendingForceManifestRefresh = false;
     isReconciling = false;
     activeReconcilePromise = null;
+    wsEverOpened = false;
     closeWebSocketCleanly();
     notifySyncState(false);
 
@@ -3092,11 +3124,14 @@ export const SyncService = {
           // ignore
         }
 
-        if (FirestoreSyncService.isConnectionPaused()) {
+        if (FirestoreSyncService.isManualPaused()) {
           return { success: true };
         }
 
-        if (FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser()) {
+        if (
+          !FirestoreSyncService.isConnectionPaused() &&
+          (FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser())
+        ) {
           const ok = await FirestoreSyncService.pushOsdRealtimeToCloud();
           if (!ok && FirestoreSyncService.isQuotaExhausted()) {
             return { success: false, error: getLastFirestoreQuotaMessage() };
@@ -3244,15 +3279,18 @@ export const SyncService = {
     }
     FirestoreSyncService.markLocalMutation('meta', undefined, { users: true });
 
-    if (FirestoreSyncService.isConnectionPaused()) {
+    if (FirestoreSyncService.isManualPaused()) {
       return {
         success: true,
         count: StorageService.getUsers().length,
-        message: 'Đồng bộ Cloud đang tạm dừng. Thay đổi tài khoản đã lưu tại máy và sẽ đồng bộ khi bạn bật lại "Đồng Bộ Cloud".'
+        message: 'Đồng bộ đang tạm dừng thủ công. Thay đổi tài khoản đã lưu tại máy.'
       };
     }
 
-    if (FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser()) {
+    if (
+      !FirestoreSyncService.isConnectionPaused() &&
+      (FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser())
+    ) {
       const res = await FirestoreSyncService.forcePushUsersOnlyToCloud();
       if (res.success) {
         metaDirty = false;

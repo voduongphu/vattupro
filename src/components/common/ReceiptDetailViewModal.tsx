@@ -1,5 +1,5 @@
 import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
-import { Clock, Eye, FileSpreadsheet, Printer, Search } from 'lucide-react';
+import { Clock, Eye, FileSpreadsheet, Pencil, Printer, Search } from 'lucide-react';
 import {
   InboundItemDetail,
   InboundReceipt,
@@ -22,6 +22,10 @@ interface ReceiptDetailViewModalProps {
   users: User[];
   onClose: () => void;
   onPrint?: (target: { inbound?: InboundReceipt; outbound?: OutboundReceipt }) => void;
+  isAdmin?: boolean;
+  onEdit?: (target: { inbound?: InboundReceipt; outbound?: OutboundReceipt }) => void;
+  zIndexClass?: string;
+  guardPriority?: number;
 }
 
 function summarizeStorageLocations(items: InboundItemDetail[]): string {
@@ -44,7 +48,11 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
   outbound,
   users,
   onClose,
-  onPrint
+  onPrint,
+  isAdmin = false,
+  onEdit,
+  zIndexClass = 'z-50',
+  guardPriority = 50
 }) => {
   const [detailSearch, setDetailSearch] = useState('');
   const [detailPage, setDetailPage] = useState(1);
@@ -144,7 +152,7 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
   if (!inbound && !outbound) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-2 sm:p-4 overscroll-contain">
+    <div className={`fixed inset-0 ${zIndexClass} flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-2 sm:p-4 overscroll-contain`}>
       <ModalGuard
         title={
           inbound
@@ -152,6 +160,7 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
             : `Chi Tiết Phiếu Xuất Kho: ${outbound!.issueCode}`
         }
         onClose={onClose}
+        priority={guardPriority}
       />
 
       <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-[92vw] 2xl:max-w-[1620px] max-h-[91dvh] flex flex-col overflow-hidden animate-in zoom-in-95">
@@ -229,6 +238,20 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
                 <span>
                   {inbound ? 'Xem & In Phiếu (FM05.01)' : 'Xem & In Phiếu (FM06)'}
                 </span>
+              </button>
+            )}
+
+            {isAdmin && onEdit && (
+              <button
+                type="button"
+                onClick={() => {
+                  onEdit(inbound ? { inbound } : { outbound: outbound! });
+                }}
+                className="flex items-center gap-1.5 px-3 py-1.5 h-[36px] bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-xs font-semibold transition whitespace-nowrap"
+                title={inbound ? 'Sửa phiếu nhập kho này (Admin)' : 'Sửa phiếu xuất kho này (Admin)'}
+              >
+                <Pencil className="w-4 h-4 shrink-0" />
+                <span>Sửa Phiếu</span>
               </button>
             )}
 

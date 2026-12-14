@@ -1,13 +1,15 @@
 import React, { useState, useEffect, useMemo, useDeferredValue } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { StockFilterParams, Warehouse } from '../../types/inventory';
+import { InventoryStockRecord, StockFilterParams, Warehouse } from '../../types/inventory';
 import { StorageService } from '../../services/storage';
 import { exportToExcel } from '../../services/excelService';
 import { getAuthorizedWarehouses, roundQty } from '../../utils/additiveMerge';
 import { PaginationBar } from '../common/PaginationBar';
 import { InventoryReportPrintModal } from './InventoryReportPrintModal';
 import { InventoryIntegrityModal } from './InventoryIntegrityModal';
+import { MaterialVouchersModal } from './MaterialVouchersModal';
 import { analyzeInventoryIntegrity } from '../../utils/inventoryIntegrity';
+import { buildInventoryReportTargetKey } from '../../utils/inventoryReportDrilldown';
 import { 
   BarChart3, 
   Download, 
@@ -55,6 +57,8 @@ export const InventoryReport: React.FC = () => {
   const [syncTick, setSyncTick] = useState(0);
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
   const [isIntegrityModalOpen, setIsIntegrityModalOpen] = useState(false);
+  const [selectedDrilldownRecord, setSelectedDrilldownRecord] =
+    useState<InventoryStockRecord | null>(null);
 
   useEffect(() => {
     setWarehouses(StorageService.getWarehouses());
@@ -116,6 +120,15 @@ export const InventoryReport: React.FC = () => {
   const records = useMemo(() => {
     return StorageService.calculateMergedInventoryReport(currentFilter);
   }, [syncTick, currentFilter]);
+
+  const liveDrilldownRecord = useMemo(() => {
+    if (!selectedDrilldownRecord) return null;
+    const targetKey = buildInventoryReportTargetKey(selectedDrilldownRecord);
+    return (
+      records.find((r) => buildInventoryReportTargetKey(r) === targetKey) ||
+      selectedDrilldownRecord
+    );
+  }, [selectedDrilldownRecord, records]);
 
   const integritySummary = useMemo(() => {
     const whFilter = warehouseId === 'all' ? undefined : warehouseId;
@@ -622,7 +635,7 @@ export const InventoryReport: React.FC = () => {
             )}
           </div>
           <span className="text-xs text-slate-500">
-            Tự động gộp theo Packing List, Shipment, Package No., Mã vật tư &amp; Tên vật tư | Tồn = (Nhập + Nhập trả) - (Xuất + Tái xuất)
+            Nhấp vào từng dòng vật tư để xem phiếu nhập/xuất liên quan | Tồn = (Nhập + Nhập trả) - (Xuất + Tái xuất)
           </span>
         </div>
 
@@ -655,7 +668,20 @@ export const InventoryReport: React.FC = () => {
                 </tr>
               ) : (
                 pagedRecords.map((r, idx) => (
-                  <tr key={r.id} className="hover:bg-slate-50/80 transition">
+                  <tr
+                    key={r.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setSelectedDrilldownRecord(r)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedDrilldownRecord(r);
+                      }
+                    }}
+                    title="Nhấp để xem các phiếu nhập kho & phiếu xuất kho liên quan"
+                    className="hover:bg-blue-50/70 focus:bg-blue-50/70 focus:outline-none transition cursor-pointer"
+                  >
                     <td className="p-3 text-center text-slate-400">{(pageStartIdx + idx + 1).toLocaleString('vi-VN')}</td>
                     <td className="p-3 font-mono font-bold text-blue-700" data-user-content="true">{r.packingListNo}</td>
                     <td className="p-3 font-mono text-slate-700" data-user-content="true">{r.shipment}</td>
@@ -799,6 +825,15 @@ export const InventoryReport: React.FC = () => {
         currentUser={currentUser}
         isAdmin={isAdmin}
         syncTick={syncTick}
+      />
+
+      <MaterialVouchersModal
+        isOpen={Boolean(liveDrilldownRecord)}
+        targetRecord={liveDrilldownRecord}
+        filter={currentFilter}
+        isAdmin={isAdmin}
+        syncTick={syncTick}
+        onClose={() => setSelectedDrilldownRecord(null)}
       />
     </div>
   );

@@ -506,7 +506,7 @@ interface AggEntry {
   lastUpdated: string;
 }
 
-function stripKienXuatLabel(raw: string | undefined | null): string {
+export function stripKienXuatLabel(raw: string | undefined | null): string {
   if (!raw) return '';
   return String(raw)
     .normalize('NFC')
@@ -517,7 +517,7 @@ function stripKienXuatLabel(raw: string | undefined | null): string {
     .trim();
 }
 
-function cleanStockDisplayValue(raw: string | undefined | null, fallback = 'N/A'): string {
+export function cleanStockDisplayValue(raw: string | undefined | null, fallback = 'N/A'): string {
   if (!raw) return fallback;
   const trimmed = String(raw).normalize('NFC').trim().replace(/\s+/g, ' ');
   if (!trimmed) return fallback;
@@ -539,12 +539,12 @@ function collectMeaningfulLocations(target: Set<string>, raw?: string | null): v
   }
 }
 
-function normStockKeyPart(raw: string | undefined | null): string {
+export function normStockKeyPart(raw: string | undefined | null): string {
   const cleaned = cleanStockDisplayValue(raw, 'N/A');
   return cleaned === 'N/A' ? 'N/A' : cleaned.toUpperCase();
 }
 
-function buildPackageMergeKey(
+export function buildPackageMergeKey(
   packageNo?: string | null,
   packageName?: string | null
 ): string {
@@ -689,7 +689,7 @@ function mergeAggMetadata(
   }
 }
 
-function isVoucherCodeLike(val?: string | null): boolean {
+export function isVoucherCodeLike(val?: string | null): boolean {
   if (!val) return false;
   const s = val.trim().toUpperCase();
   return (

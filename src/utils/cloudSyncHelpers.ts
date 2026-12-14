@@ -1019,9 +1019,13 @@ export function resolveEffectiveSkipLocalServer(params: {
   explicitSkipLocalServer?: boolean;
   isCloudActive: boolean;
   sessionToken?: string | null;
+  cloudPaused?: boolean;
 }): boolean {
   if (typeof params.explicitSkipLocalServer === 'boolean') {
     return params.explicitSkipLocalServer;
+  }
+  if (params.cloudPaused) {
+    return false;
   }
   return Boolean(
     params.isCloudActive || (params.sessionToken && params.sessionToken.startsWith('cloud.'))

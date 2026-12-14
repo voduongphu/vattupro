@@ -1943,6 +1943,23 @@ describe('cloudSyncHelpers', () => {
       }),
       false
     );
+    assert.equal(
+      resolveEffectiveSkipLocalServer({
+        isCloudActive: true,
+        sessionToken: 'cloud.uid-abc',
+        cloudPaused: true
+      }),
+      false
+    );
+    assert.equal(
+      shouldUpdateLastSyncTimestamp({
+        isCloudSession: false,
+        cloudSuccess: false,
+        localSuccess: true,
+        cloudQuotaExceeded: false
+      }),
+      true
+    );
   });
 
   it('selectDirtyItemsForDeltaPush selects only modified materials after initial sync', () => {

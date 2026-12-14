@@ -31,6 +31,8 @@ interface ReceiptPrintModalProps {
   onClose: () => void;
   inbound?: InboundReceipt | null;
   outbound?: OutboundReceipt | null;
+  zIndexClass?: string;
+  guardPriority?: number;
 }
 
 const PRINT_PAGE_SIZE = 200;
@@ -107,7 +109,9 @@ export const ReceiptPrintModal: React.FC<ReceiptPrintModalProps> = ({
   isOpen,
   onClose,
   inbound,
-  outbound
+  outbound,
+  zIndexClass = 'z-50',
+  guardPriority = 50
 }) => {
   const { language } = useLanguage();
   const [page, setPage] = useState(1);
@@ -324,10 +328,11 @@ export const ReceiptPrintModal: React.FC<ReceiptPrintModalProps> = ({
   };
 
   const modalContent = (
-    <div className="vtp-print-portal fixed inset-0 z-50 flex items-center justify-center bg-slate-900/65 backdrop-blur-sm p-2 sm:p-4 overflow-y-auto overscroll-contain">
+    <div className={`vtp-print-portal fixed inset-0 ${zIndexClass} flex items-center justify-center bg-slate-900/65 backdrop-blur-sm p-2 sm:p-4 overflow-y-auto overscroll-contain`}>
       <ModalGuard
         title={`Xem Trước & In ${isReceive ? 'Phiếu Nhập Kho' : 'Phiếu Xuất Kho'} ${code}`}
         onClose={onClose}
+        priority={guardPriority}
       />
       <div className="vtp-print-shell bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl max-h-[94dvh] flex flex-col overflow-hidden">
         {/* Thanh công cụ Modal (Ẩn hoàn toàn khi in A4) */}
