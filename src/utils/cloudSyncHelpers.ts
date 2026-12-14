@@ -1028,6 +1028,21 @@ export function resolveEffectiveSkipLocalServer(params: {
   );
 }
 
+export function shouldConnectSyncWebSocket(params: {
+  hasSession: boolean;
+  sessionToken?: string | null;
+  manualPaused: boolean;
+}): boolean {
+  if (!params.hasSession || params.manualPaused) {
+    return false;
+  }
+  const token = String(params.sessionToken || '').trim();
+  if (!token || token.startsWith('static-')) {
+    return false;
+  }
+  return true;
+}
+
 export function selectDirtyItemsForDeltaPush<T extends { code?: string | null }>(params: {
   items: T[];
   dirtyCodes: ReadonlySet<string>;

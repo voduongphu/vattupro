@@ -43,6 +43,7 @@ import {
   shouldQueueReconcileDuringAuthTransition,
   shouldRunLocalBridgeAfterCloud,
   resolveEffectiveSkipLocalServer,
+  shouldConnectSyncWebSocket,
   selectDirtyItemsForDeltaPush,
   shouldUpdateLastSyncTimestamp,
   evaluatePreSyncCheck,
@@ -841,12 +842,15 @@ function sendWsAuthCheck(): void {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
   const current = getStoredUnifiedSession();
   if (
-    !current ||
-    current.session.sessionToken.startsWith('static-') ||
-    current.session.sessionToken.startsWith('cloud.')
+    !shouldConnectSyncWebSocket({
+      hasSession: Boolean(current),
+      sessionToken: current?.session.sessionToken,
+      manualPaused: FirestoreSyncService.isManualPaused()
+    })
   ) {
     return;
   }
+  if (!current) return;
   try {
     ws.send(
       JSON.stringify({
@@ -2162,16 +2166,36 @@ function setupBroadcastChannel(): void {
   }
 }
 
+function resetWsReconnectBudget(): void {
+  wsFailCount = 0;
+  nextWsAllowedAtMs = 0;
+}
+
+function closeWebSocketCleanly(): void {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  const active = ws;
+  ws = null;
+  if (active) {
+    try {
+      active.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
 function connectWebSocket(force = false): void {
   if (typeof window === 'undefined') return;
   const currentSess = getStoredUnifiedSession();
   if (
-    !currentSess ||
-    currentSess.session.sessionToken.startsWith('static-') ||
-    currentSess.session.sessionToken.startsWith('cloud.') ||
-    FirestoreSyncService.isCloudConnected() ||
-    FirestoreSyncService.hasAuthenticatedCloudUser() ||
-    FirestoreSyncService.isConnectionPaused()
+    !shouldConnectSyncWebSocket({
+      hasSession: Boolean(currentSess),
+      sessionToken: currentSess?.session.sessionToken,
+      manualPaused: FirestoreSyncService.isManualPaused()
+    })
   ) {
     return;
   }
@@ -2272,6 +2296,9 @@ function connectWebSocket(force = false): void {
         }
 
         if (msg.type === 'auth:session_expired') {
+          if (FirestoreSyncService.isCloudConnected()) {
+            return;
+          }
           const current = getStoredUnifiedSession();
           if (!current || !isSameSessionAccount(current, msg)) {
             return;
@@ -2319,7 +2346,14 @@ function connectWebSocket(force = false): void {
     };
 
     socket.onclose = () => {
-      ws = null;
+      if (ws === socket) {
+        ws = null;
+      }
+      if (FirestoreSyncService.isManualPaused() || !getStoredUnifiedSession()) {
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+        return;
+      }
       wsFailCount++;
       if (wsFailCount >= 3) {
         if (reconnectTimer) clearTimeout(reconnectTimer);
@@ -2341,6 +2375,11 @@ function connectWebSocket(force = false): void {
       }
     };
   } catch {
+    if (FirestoreSyncService.isManualPaused() || !getStoredUnifiedSession()) {
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+      return;
+    }
     wsFailCount++;
     if (wsFailCount >= 3) {
       if (reconnectTimer) clearTimeout(reconnectTimer);
@@ -2386,6 +2425,9 @@ export const SyncService = {
         notifyOsdListeners(currentList);
       },
       onCloudSessionReady: () => {
+        resetWsReconnectBudget();
+        connectWebSocket(true);
+        sendWsAuthCheck();
         void verifySessionHeartbeat(true, true);
       },
       onForceKickSession: (kick) => {
@@ -2486,6 +2528,11 @@ export const SyncService = {
 
     if (typeof window !== 'undefined') {
       const wakeCheck = () => {
+        if (FirestoreSyncService.isManualPaused()) {
+          return;
+        }
+        connectWebSocket();
+        sendWsAuthCheck();
         if (FirestoreSyncService.isConnectionPaused()) {
           return;
         }
@@ -2520,8 +2567,6 @@ export const SyncService = {
           }
           return;
         }
-        connectWebSocket();
-        sendWsAuthCheck();
         void verifySessionHeartbeat(true);
       };
 
@@ -2535,8 +2580,12 @@ export const SyncService = {
       window.addEventListener('pageshow', wakeCheck);
       window.addEventListener('online', () => {
         updateNetworkStatus(true);
+        resetWsReconnectBudget();
         // Nếu Cloud đang tạm dừng thì không tự nối lại: người dùng chủ động nhấn nút "Đồng Bộ Cloud"
         if (FirestoreSyncService.isConnectionPaused()) {
+          if (!FirestoreSyncService.isManualPaused()) {
+            connectWebSocket(true);
+          }
           return;
         }
         wakeCheck();
@@ -2558,14 +2607,14 @@ export const SyncService = {
         lastInteractionCheckMs = now;
         const current = getStoredUnifiedSession();
         if (!current) return;
-        if (FirestoreSyncService.isCloudConnected() || current.session.sessionToken.startsWith('cloud.')) {
-          return;
-        }
         if (ws && ws.readyState === WebSocket.OPEN) {
           sendWsAuthCheck();
           return;
         }
         connectWebSocket();
+        if (FirestoreSyncService.isCloudConnected() || current.session.sessionToken.startsWith('cloud.')) {
+          return;
+        }
         void verifySessionHeartbeat();
       };
       window.addEventListener('pointerdown', handleInteraction, { passive: true });
@@ -2575,15 +2624,15 @@ export const SyncService = {
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
         const current = getStoredUnifiedSession();
         if (!current || authTransitionCount > 0) return;
-        // Khi sử dụng Cloud Firestore: hoàn toàn đồng bộ theo sự kiện thay đổi (onSnapshot / mutation), không kiểm tra định kỳ
-        if (FirestoreSyncService.isCloudConnected() || current.session.sessionToken.startsWith('cloud.')) {
-          return;
-        }
         if (ws && ws.readyState === WebSocket.OPEN) {
           sendWsAuthCheck();
           return;
         }
         connectWebSocket();
+        // Khi sử dụng Cloud Firestore: hoàn toàn đồng bộ theo sự kiện thay đổi (onSnapshot / mutation), không kiểm tra định kỳ HTTP
+        if (FirestoreSyncService.isCloudConnected() || current.session.sessionToken.startsWith('cloud.')) {
+          return;
+        }
         void verifySessionHeartbeat();
       }, 15000);
     }
@@ -2657,6 +2706,9 @@ export const SyncService = {
       clearTimeout(pushDebounceTimer);
       pushDebounceTimer = null;
     }
+
+    resetWsReconnectBudget();
+    connectWebSocket(true);
 
     FirestoreSyncService.resetTransferProgressIfIdle();
     localTransferTracker.begin();
@@ -2825,6 +2877,7 @@ export const SyncService = {
     pendingForceManifestRefresh = false;
     isReconciling = false;
     activeReconcilePromise = null;
+    closeWebSocketCleanly();
     notifySyncState(false);
 
     const notice = FirestoreSyncService.pauseManually();
@@ -2885,6 +2938,8 @@ export const SyncService = {
 
     // Cho phép thử kết nối lại ngay khi người dùng bấm nút Đồng Bộ Cloud thủ công
     FirestoreSyncService.resetCircuitForManualRetry();
+    resetWsReconnectBudget();
+    connectWebSocket(true);
     void verifySessionHeartbeat(true, true);
 
     if (!FirestoreSyncService.isCloudConnected() && !FirestoreSyncService.hasAuthenticatedCloudUser()) {
@@ -3458,6 +3513,10 @@ export const SyncService = {
             // ignore
           }
 
+          resetWsReconnectBudget();
+          connectWebSocket(true);
+          sendWsAuthCheck();
+
           // Nhường trình duyệt render giao diện chính ngay lập tức rồi mới kiểm tra đồng bộ Cloud dưới nền
           setTimeout(() => {
             void reconcileInternal({
@@ -3828,6 +3887,10 @@ export const SyncService = {
         StorageService.appendLoginHistoryEntries([redirectLoginEntry]);
         void FirestoreSyncService.recordLoginHistoryToCloud([redirectLoginEntry]);
 
+        resetWsReconnectBudget();
+        connectWebSocket(true);
+        sendWsAuthCheck();
+
         setTimeout(() => {
           void reconcileInternal({
             trigger: 'startup',
@@ -3905,6 +3968,9 @@ export const SyncService = {
           } else {
             StorageService.applyRemoteMeta({ users: [res.user] });
           }
+          resetWsReconnectBudget();
+          connectWebSocket(true);
+          sendWsAuthCheck();
           setTimeout(() => {
             void FirestoreSyncService.syncActiveSessionToCloudIfConnected(res.session!)
               .catch(() => {})
@@ -4317,6 +4383,10 @@ export const SyncService = {
             } catch {
               // ignore
             }
+
+            resetWsReconnectBudget();
+            connectWebSocket(true);
+            sendWsAuthCheck();
 
             queueMicrotask(() => {
               void reconcileInternal({
@@ -4805,6 +4875,7 @@ export const SyncService = {
       rememberRevokedLocalToken(current.session.sessionToken);
     }
     FirestoreSyncService.watchActiveSession(null);
+    closeWebSocketCleanly();
     clearStoredUnifiedSession();
     clearBrowserAuthCookiesAndArtifacts(current?.session.userKey);
     writeStoredLastSyncTimestamp(0);
@@ -5118,8 +5189,7 @@ export const SyncService = {
 
   stop(): void {
     if (sessionHeartbeatTimer) clearInterval(sessionHeartbeatTimer);
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-    if (ws) ws.close();
+    closeWebSocketCleanly();
     isStarted = false;
   }
 };

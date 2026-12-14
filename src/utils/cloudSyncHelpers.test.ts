@@ -25,6 +25,7 @@ import {
   isLocalTimeoutError,
   shouldRunLocalBridgeAfterCloud,
   resolveEffectiveSkipLocalServer,
+  shouldConnectSyncWebSocket,
   selectDirtyItemsForDeltaPush,
   shouldQueueReconcileDuringAuthTransition,
   shouldUpdateLastSyncTimestamp,
@@ -1996,5 +1997,48 @@ describe('cloudSyncHelpers', () => {
     });
     assert.equal(tombOnlyRes.isDelta, true);
     assert.deepEqual(tombOnlyRes.itemsToPush, []);
+  });
+
+  it('shouldConnectSyncWebSocket enables /api/ws-sync for both Cloud and local sessions unless manually paused or static', () => {
+    assert.equal(
+      shouldConnectSyncWebSocket({
+        hasSession: true,
+        sessionToken: 'cloud.1700000000000.abc',
+        manualPaused: false
+      }),
+      true
+    );
+    assert.equal(
+      shouldConnectSyncWebSocket({
+        hasSession: true,
+        sessionToken: 'nonce.1700000000000.ZGV2.sig',
+        manualPaused: false
+      }),
+      true
+    );
+    assert.equal(
+      shouldConnectSyncWebSocket({
+        hasSession: true,
+        sessionToken: 'cloud.1700000000000.abc',
+        manualPaused: true
+      }),
+      false
+    );
+    assert.equal(
+      shouldConnectSyncWebSocket({
+        hasSession: true,
+        sessionToken: 'static-1700000000000-abc',
+        manualPaused: false
+      }),
+      false
+    );
+    assert.equal(
+      shouldConnectSyncWebSocket({
+        hasSession: false,
+        sessionToken: 'cloud.1700000000000.abc',
+        manualPaused: false
+      }),
+      false
+    );
   });
 });
