@@ -676,6 +676,105 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi')).slice(0, 200);
   }, [materials, receipts]);
 
+  const logisticsSuggestions = useMemo(() => {
+    const suppliersMap = new Map<string, string>();
+    const deliverersMap = new Map<string, string>();
+    const manufacturersMap = new Map<string, string>();
+    const locationsMap = new Map<string, string>();
+    const packingListsMap = new Map<string, string>();
+    const shipmentsMap = new Map<string, string>();
+    const vehiclesMap = new Map<string, string>();
+
+    const addMeta = (target: Map<string, string>, raw: string | undefined | null) => {
+      const val = (raw || '').trim();
+      if (isPlaceholderMetaValue(val)) return;
+      const key = val.toLowerCase();
+      if (!target.has(key)) target.set(key, val);
+    };
+
+    const addLocations = (raw: string | undefined | null) => {
+      const text = (raw || '').trim();
+      if (!text) return;
+      const parts = text.split(/\s*\|\s*/);
+      for (let k = 0; k < parts.length; k++) {
+        const part = parts[k].trim();
+        if (isPlaceholderMetaValue(part)) continue;
+        const key = part.toLowerCase();
+        if (!locationsMap.has(key)) locationsMap.set(key, part);
+      }
+    };
+
+    for (let i = 0; i < materials.length; i++) {
+      const m = materials[i];
+      addMeta(suppliersMap, m.supplier);
+      addMeta(deliverersMap, m.supplier);
+      addMeta(manufacturersMap, m.manufacturer);
+      addMeta(packingListsMap, m.packingListNo);
+      addMeta(shipmentsMap, m.shipment);
+    }
+
+    for (let i = 0; i < receipts.length; i++) {
+      const r = receipts[i];
+      addMeta(suppliersMap, r.supplier);
+      addMeta(deliverersMap, r.delivererName);
+      addMeta(deliverersMap, r.supplier);
+      addMeta(manufacturersMap, r.manufacturer);
+      addMeta(packingListsMap, r.packingListNo);
+      addMeta(shipmentsMap, r.shipment);
+      addMeta(vehiclesMap, r.driverVehicleNo);
+
+      const items = r.items || [];
+      for (let j = 0; j < items.length; j++) {
+        const it = items[j];
+        if (!it) continue;
+        addMeta(suppliersMap, it.supplier);
+        addMeta(deliverersMap, it.supplier);
+        addMeta(manufacturersMap, it.manufacturer);
+        addMeta(packingListsMap, it.packingListNo);
+        addMeta(shipmentsMap, it.shipment);
+        addLocations(it.storageLocation);
+      }
+    }
+
+    for (let i = 0; i < formItems.length; i++) {
+      const it = formItems[i];
+      if (!it) continue;
+      addMeta(suppliersMap, it.supplier);
+      addMeta(manufacturersMap, it.manufacturer);
+      addMeta(packingListsMap, it.packingListNo);
+      addMeta(shipmentsMap, it.shipment);
+      addLocations(it.storageLocation);
+    }
+
+    const toSortedList = (map: Map<string, string>) =>
+      Array.from(map.values())
+        .sort((a, b) => a.localeCompare(b, 'vi'))
+        .slice(0, 200);
+
+    return {
+      suppliers: toSortedList(suppliersMap),
+      deliverers: toSortedList(deliverersMap),
+      manufacturers: toSortedList(manufacturersMap),
+      storageLocations: toSortedList(locationsMap),
+      packingLists: toSortedList(packingListsMap),
+      shipments: toSortedList(shipmentsMap),
+      vehicles: toSortedList(vehiclesMap)
+    };
+  }, [materials, receipts, formItems]);
+
+  const handleApplyStorageLocationToAll = () => {
+    const loc = formStorageLocation.trim();
+    if (!loc) {
+      showPasteNotice('Vui lòng nhập hoặc chọn Vị trí lưu kho trước khi áp dụng cho tất cả dòng.');
+      return;
+    }
+    if (formItems.length === 0) return;
+    setFormItems((prev) => prev.map((it) => ({ ...it, storageLocation: loc })));
+    showPasteNotice(
+      `Đã áp dụng vị trí lưu kho "${loc}" cho toàn bộ ${formItems.length.toLocaleString('vi-VN')} dòng vật tư.`
+    );
+  };
+
   const getActiveFormWarehouse = () => {
     const availableWhList = isAdmin ? warehouses : authorizedWarehouses;
     return (
@@ -1801,6 +1900,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                     </label>
                     <input
                       type="text"
+                      list="inbound-form-deliverer-list"
                       value={formDeliverer}
                       onChange={(e) => setFormDeliverer(e.target.value)}
                       placeholder="Tên NCC / Người giao hàng..."
@@ -1921,13 +2021,14 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                 </div>
 
                 {showLogisticsFields && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-2 border-t border-slate-200/80">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-2 border-t border-slate-200/80">
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                         Packing List
                       </label>
                       <input
                         type="text"
+                        list="inbound-form-pl-list"
                         value={formPackingListNo}
                         onChange={(e) => setFormPackingListNo(e.target.value)}
                         placeholder="PL-2026..."
@@ -1940,6 +2041,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                       </label>
                       <input
                         type="text"
+                        list="inbound-form-shipment-list"
                         value={formShipment}
                         onChange={(e) => setFormShipment(e.target.value)}
                         placeholder="SHP-..."
@@ -1952,9 +2054,10 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                       </label>
                       <input
                         type="text"
+                        list="inbound-form-supplier-list"
                         value={formSupplier}
                         onChange={(e) => setFormSupplier(e.target.value)}
-                        placeholder="Tên nhà cung cấp..."
+                        placeholder="Chọn hoặc nhập tên nhà cung cấp..."
                         className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
                       />
                     </div>
@@ -1964,9 +2067,10 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                       </label>
                       <input
                         type="text"
+                        list="inbound-form-manufacturer-list"
                         value={formManufacturer}
                         onChange={(e) => setFormManufacturer(e.target.value)}
-                        placeholder="Tên nhà sản xuất..."
+                        placeholder="Chọn hoặc nhập tên nhà sản xuất..."
                         className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
                       />
                     </div>
@@ -1976,6 +2080,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                       </label>
                       <input
                         type="text"
+                        list="inbound-form-vehicle-list"
                         value={formDriverVehicle}
                         onChange={(e) => setFormDriverVehicle(e.target.value)}
                         placeholder="76C-..."
@@ -1986,16 +2091,65 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                       <label className="block text-[11px] font-semibold text-emerald-700 mb-1">
                         Vị trí lưu kho mặc định
                       </label>
-                      <input
-                        type="text"
-                        value={formStorageLocation}
-                        onChange={(e) => setFormStorageLocation(e.target.value)}
-                        placeholder="Bãi A / Kệ B2..."
-                        className="w-full px-2.5 py-1.5 bg-white border border-emerald-300 rounded-lg outline-none focus:border-emerald-500"
-                      />
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          list="inbound-form-location-list"
+                          value={formStorageLocation}
+                          onChange={(e) => setFormStorageLocation(e.target.value)}
+                          placeholder="Chọn hoặc nhập Bãi A / Kệ B2..."
+                          className="flex-1 min-w-0 px-2.5 py-1.5 bg-white border border-emerald-300 rounded-lg outline-none focus:border-emerald-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleApplyStorageLocationToAll}
+                          disabled={!formStorageLocation.trim() || formItems.length === 0}
+                          title="Áp dụng vị trí lưu kho này cho toàn bộ các dòng vật tư trong phiếu"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-300 disabled:cursor-not-allowed text-white text-[11px] font-semibold whitespace-nowrap transition shrink-0"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Áp dụng cho tất cả</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}
+
+                <datalist id="inbound-form-deliverer-list">
+                  {logisticsSuggestions.deliverers.map((val) => (
+                    <option key={val} value={val} />
+                  ))}
+                </datalist>
+                <datalist id="inbound-form-pl-list">
+                  {logisticsSuggestions.packingLists.map((val) => (
+                    <option key={val} value={val} />
+                  ))}
+                </datalist>
+                <datalist id="inbound-form-shipment-list">
+                  {logisticsSuggestions.shipments.map((val) => (
+                    <option key={val} value={val} />
+                  ))}
+                </datalist>
+                <datalist id="inbound-form-supplier-list">
+                  {logisticsSuggestions.suppliers.map((val) => (
+                    <option key={val} value={val} />
+                  ))}
+                </datalist>
+                <datalist id="inbound-form-manufacturer-list">
+                  {logisticsSuggestions.manufacturers.map((val) => (
+                    <option key={val} value={val} />
+                  ))}
+                </datalist>
+                <datalist id="inbound-form-vehicle-list">
+                  {logisticsSuggestions.vehicles.map((val) => (
+                    <option key={val} value={val} />
+                  ))}
+                </datalist>
+                <datalist id="inbound-form-location-list">
+                  {logisticsSuggestions.storageLocations.map((val) => (
+                    <option key={val} value={val} />
+                  ))}
+                </datalist>
               </div>
 
               {/* Chi tiết vật tư nhập kho */}
@@ -2407,6 +2561,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                                 <td className="p-2">
                                   <input
                                     type="text"
+                                    list="inbound-form-location-list"
                                     value={item.storageLocation ?? ''}
                                     onChange={(e) =>
                                       updateItemRow(realIdx, 'storageLocation', e.target.value)
