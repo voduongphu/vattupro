@@ -30,23 +30,72 @@ export function createEmptyTombstones(): TombstoneMap {
   };
 }
 
+const ZERO_WIDTH_REGEX = /[\u200B-\u200D\uFEFF]/g;
+const UNICODE_DASH_REGEX = /[\u2010-\u2015\u2212]/g;
+
+export function cleanMaterialText(raw: string | undefined | null): string {
+  if (!raw) return '';
+  return String(raw)
+    .replace(ZERO_WIDTH_REGEX, '')
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function cleanMaterialCode(raw: string | undefined | null): string {
+  const cleaned = cleanMaterialText(raw);
+  if (!cleaned) return '';
+  return cleaned.replace(UNICODE_DASH_REGEX, '-');
+}
+
 export function normKey(raw: string | undefined | null): string {
-  return (raw || '').trim().toUpperCase();
+  return cleanMaterialCode(raw).toUpperCase();
 }
 
 export function normUserKey(raw: string | undefined | null): string {
-  return (raw || '').normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+  return cleanMaterialText(raw).toLowerCase();
 }
 
 export function foldVietnameseAscii(raw: string | undefined | null): string {
-  return (raw || '')
+  return String(raw || '')
+    .replace(ZERO_WIDTH_REGEX, '')
+    .replace(UNICODE_DASH_REGEX, '-')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/g, 'd')
     .replace(/Đ/g, 'd')
-    .trim()
     .replace(/\s+/g, ' ')
+    .trim()
     .toLowerCase();
+}
+
+export interface NormalizedSearchTerms {
+  raw: string;
+  code: string;
+  folded: string;
+}
+
+export function buildNormalizedSearchTerms(rawQuery: string | undefined | null): NormalizedSearchTerms | null {
+  const raw = cleanMaterialText(rawQuery).toLowerCase();
+  if (!raw) return null;
+  const code = cleanMaterialCode(rawQuery).toLowerCase();
+  const folded = foldVietnameseAscii(rawQuery);
+  return { raw, code, folded };
+}
+
+export function matchesSearchField(
+  fieldValue: string | undefined | null,
+  terms: NormalizedSearchTerms | null
+): boolean {
+  if (!terms) return true;
+  if (!fieldValue) return false;
+  const normText = cleanMaterialText(fieldValue).toLowerCase();
+  if (!normText) return false;
+  if (normText.includes(terms.raw)) return true;
+  const normCode = normText.replace(UNICODE_DASH_REGEX, '-');
+  if (normCode.includes(terms.code)) return true;
+  if (terms.folded && foldVietnameseAscii(normCode).includes(terms.folded)) return true;
+  return false;
 }
 
 // ============================================================================
@@ -1556,7 +1605,7 @@ function parseVoucherDateToMs(rawDate?: string | null): number {
 }
 
 function cleanMaterialFieldVal(raw?: string | null): string {
-  const s = (raw || '').trim();
+  const s = cleanMaterialText(raw);
   if (!s) return '';
   const upper = s.toUpperCase();
   if (upper === 'N/A' || upper === 'NA' || upper === '-' || upper === '--' || upper === 'NULL' || upper === 'NONE') {
@@ -1685,7 +1734,7 @@ export function generateUniqueMaterialCode(
 }
 
 export function normalizeMaterialNameLookupKey(raw: string | undefined | null): string {
-  return (raw || '').normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+  return cleanMaterialText(raw).toLowerCase();
 }
 
 export interface MaterialCodeResolutionResult {

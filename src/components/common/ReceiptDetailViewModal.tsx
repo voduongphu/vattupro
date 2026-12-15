@@ -6,7 +6,13 @@ import {
   OutboundReceipt,
   User
 } from '../../types/inventory';
-import { roundQty, sumInboundItems, sumOutboundItems } from '../../utils/additiveMerge';
+import {
+  buildNormalizedSearchTerms,
+  matchesSearchField,
+  roundQty,
+  sumInboundItems,
+  sumOutboundItems
+} from '../../utils/additiveMerge';
 import { buildVoucherLastModifiedSummary } from '../../utils/voucherAudit';
 import {
   exportInboundReceiptToExcel,
@@ -94,33 +100,39 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
   const filteredInboundItems = useMemo(() => {
     if (!inbound) return [];
     const items = Array.isArray(inbound.items) ? inbound.items : [];
-    const q = deferredSearch.trim().toLowerCase();
-    if (!q) return items;
+    const searchTerms = buildNormalizedSearchTerms(deferredSearch);
+    if (!searchTerms) return items;
     return items.filter(
       (it) =>
-        (it.materialCode || '').toLowerCase().includes(q) ||
-        (it.materialName || '').toLowerCase().includes(q) ||
-        (it.packageNo || '').toLowerCase().includes(q) ||
-        (it.batchCode || '').toLowerCase().includes(q) ||
-        (it.drawingNo || '').toLowerCase().includes(q) ||
-        (it.storageLocation || '').toLowerCase().includes(q) ||
-        (it.note || it.conditionNote || '').toLowerCase().includes(q)
+        matchesSearchField(it.materialCode, searchTerms) ||
+        matchesSearchField(it.materialName, searchTerms) ||
+        matchesSearchField(it.packageNo, searchTerms) ||
+        matchesSearchField(it.packageName, searchTerms) ||
+        matchesSearchField(it.packingListNo, searchTerms) ||
+        matchesSearchField(it.shipment, searchTerms) ||
+        matchesSearchField(it.batchCode, searchTerms) ||
+        matchesSearchField(it.drawingNo, searchTerms) ||
+        matchesSearchField(it.storageLocation, searchTerms) ||
+        matchesSearchField(it.note || it.conditionNote, searchTerms)
     );
   }, [inbound, deferredSearch]);
 
   const filteredOutboundItems = useMemo(() => {
     if (!outbound) return [];
     const items = Array.isArray(outbound.items) ? outbound.items : [];
-    const q = deferredSearch.trim().toLowerCase();
-    if (!q) return items;
+    const searchTerms = buildNormalizedSearchTerms(deferredSearch);
+    if (!searchTerms) return items;
     return items.filter(
       (it) =>
-        (it.materialCode || '').toLowerCase().includes(q) ||
-        (it.materialName || '').toLowerCase().includes(q) ||
-        (it.batchCode || '').toLowerCase().includes(q) ||
-        (it.drawingNo || '').toLowerCase().includes(q) ||
-        (it.packageNo || '').toLowerCase().includes(q) ||
-        (it.note || it.purpose || '').toLowerCase().includes(q)
+        matchesSearchField(it.materialCode, searchTerms) ||
+        matchesSearchField(it.materialName, searchTerms) ||
+        matchesSearchField(it.batchCode, searchTerms) ||
+        matchesSearchField(it.drawingNo, searchTerms) ||
+        matchesSearchField(it.packageNo, searchTerms) ||
+        matchesSearchField(it.packageName, searchTerms) ||
+        matchesSearchField(it.packingListNo, searchTerms) ||
+        matchesSearchField(it.shipment, searchTerms) ||
+        matchesSearchField(it.note || it.purpose, searchTerms)
     );
   }, [outbound, deferredSearch]);
 
@@ -453,20 +465,22 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
                             </td>
                             <td className="p-2.5 text-right font-bold font-mono text-slate-900 tabular-nums">
                               {roundQty(it.quantity) > 0
-                                ? roundQty(it.quantity).toLocaleString('vi-VN')
+                                ? roundQty(it.quantity).toLocaleString('vi-VN', {
+                                    maximumFractionDigits: 4
+                                  })
                                 : '-'}
                             </td>
                             <td className="p-2.5 text-center" data-user-content="true">
                               {it.unit}
                             </td>
                             <td className="p-2.5 text-right font-bold font-mono text-emerald-700 tabular-nums">
-                              {Number(it.weightKg || 0).toLocaleString('en-US', {
-                                minimumFractionDigits: 2,
+                              {Number(it.weightKg || 0).toLocaleString('vi-VN', {
+                                minimumFractionDigits: 0,
                                 maximumFractionDigits: 2
                               })}
                             </td>
                             <td className="p-2.5 text-right font-mono text-slate-700 tabular-nums">
-                              {lineTotal > 0 ? lineTotal.toLocaleString('en-US') : '-'}
+                              {lineTotal > 0 ? lineTotal.toLocaleString('vi-VN') : '-'}
                             </td>
                             <td className="p-2.5 text-[11px] font-medium text-emerald-800">
                               {it.storageLocation ? (
@@ -500,19 +514,21 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
                       <td />
                       <td className="p-2.5 text-right text-blue-700 font-mono tabular-nums">
                         {filteredInboundTotals.totalQuantity > 0
-                          ? filteredInboundTotals.totalQuantity.toLocaleString('vi-VN')
+                          ? filteredInboundTotals.totalQuantity.toLocaleString('vi-VN', {
+                              maximumFractionDigits: 4
+                            })
                           : '-'}
                       </td>
                       <td />
                       <td className="p-2.5 text-right text-emerald-700 font-mono tabular-nums">
-                        {filteredInboundTotals.totalWeightKg.toLocaleString('en-US', {
-                          minimumFractionDigits: 2,
+                        {filteredInboundTotals.totalWeightKg.toLocaleString('vi-VN', {
+                          minimumFractionDigits: 0,
                           maximumFractionDigits: 2
                         })}
                       </td>
                       <td className="p-2.5 text-right font-mono tabular-nums">
                         {filteredInboundTotals.totalAmount > 0
-                          ? filteredInboundTotals.totalAmount.toLocaleString('en-US')
+                          ? filteredInboundTotals.totalAmount.toLocaleString('vi-VN')
                           : '-'}
                       </td>
                       <td />
@@ -571,15 +587,17 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
                             </td>
                             <td className="p-2.5 text-right font-bold font-mono text-slate-900 tabular-nums">
                               {roundQty(it.quantity) > 0
-                                ? roundQty(it.quantity).toLocaleString('vi-VN')
+                                ? roundQty(it.quantity).toLocaleString('vi-VN', {
+                                    maximumFractionDigits: 4
+                                  })
                                 : '-'}
                             </td>
                             <td className="p-2.5 text-center" data-user-content="true">
                               {it.unit}
                             </td>
                             <td className="p-2.5 text-right font-bold font-mono text-rose-700 tabular-nums">
-                              {Number(it.weightKg || 0).toLocaleString('en-US', {
-                                minimumFractionDigits: 2,
+                              {Number(it.weightKg || 0).toLocaleString('vi-VN', {
+                                minimumFractionDigits: 0,
                                 maximumFractionDigits: 2
                               })}
                             </td>
@@ -603,13 +621,15 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
                       <td />
                       <td className="p-2.5 text-right text-blue-700 font-mono tabular-nums">
                         {filteredOutboundTotals.totalQuantity > 0
-                          ? filteredOutboundTotals.totalQuantity.toLocaleString('vi-VN')
+                          ? filteredOutboundTotals.totalQuantity.toLocaleString('vi-VN', {
+                              maximumFractionDigits: 4
+                            })
                           : '-'}
                       </td>
                       <td />
                       <td className="p-2.5 text-right text-rose-700 font-mono tabular-nums">
-                        {filteredOutboundTotals.totalWeightKg.toLocaleString('en-US', {
-                          minimumFractionDigits: 2,
+                        {filteredOutboundTotals.totalWeightKg.toLocaleString('vi-VN', {
+                          minimumFractionDigits: 0,
                           maximumFractionDigits: 2
                         })}
                       </td>

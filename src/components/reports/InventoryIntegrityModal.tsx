@@ -20,7 +20,7 @@ import { SyncService } from '../../services/syncService';
 import { exportToExcel } from '../../services/excelService';
 import { useAuth } from '../../context/AuthContext';
 import { ModalCloseButton, ModalGuard } from '../../context/ModalContext';
-import { roundQty } from '../../utils/additiveMerge';
+import { buildNormalizedSearchTerms, matchesSearchField, roundQty } from '../../utils/additiveMerge';
 import {
   analyzeInventoryIntegrity,
   buildReconciliationVouchers,
@@ -314,17 +314,17 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
       }));
     }
 
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return source;
+    const searchTerms = buildNormalizedSearchTerms(searchQuery);
+    if (!searchTerms) return source;
     return source.filter(({ record }) => {
       return (
-        (record.materialCode || '').toLowerCase().includes(q) ||
-        (record.materialName || '').toLowerCase().includes(q) ||
-        (record.warehouseName || '').toLowerCase().includes(q) ||
-        (record.packingListNo || '').toLowerCase().includes(q) ||
-        (record.packageNo || '').toLowerCase().includes(q) ||
-        (record.shipment || '').toLowerCase().includes(q) ||
-        (record.drawingNo || '').toLowerCase().includes(q)
+        matchesSearchField(record.materialCode, searchTerms) ||
+        matchesSearchField(record.materialName, searchTerms) ||
+        matchesSearchField(record.warehouseName, searchTerms) ||
+        matchesSearchField(record.packingListNo, searchTerms) ||
+        matchesSearchField(record.packageNo, searchTerms) ||
+        matchesSearchField(record.shipment, searchTerms) ||
+        matchesSearchField(record.drawingNo, searchTerms)
       );
     });
   }, [activeTab, integrityReport, perWarehouseRecords, issueMap, searchQuery]);

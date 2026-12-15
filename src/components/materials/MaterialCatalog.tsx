@@ -4,8 +4,12 @@ import { MaterialItem, Warehouse } from '../../types/inventory';
 import { StorageService } from '../../services/storage';
 import { exportToExcel, downloadMaterialTemplate } from '../../services/excelService';
 import {
+  buildNormalizedSearchTerms,
+  cleanMaterialCode,
+  cleanMaterialText,
   collectUsedMaterialCodeKeys,
   getAuthorizedWarehouses,
+  matchesSearchField,
   normKey
 } from '../../utils/additiveMerge';
 import {
@@ -206,7 +210,7 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
     }
 
     const usedCodes = collectAllUsedMaterialCodes();
-    const trimmedCode = code.trim();
+    const trimmedCode = cleanMaterialCode(code);
     if (trimmedCode && usedCodes.has(normKey(trimmedCode))) {
       setFormError(`Mã vật tư "${trimmedCode}" đã tồn tại. Vui lòng đặt mã khác hoặc bấm Tạo mã.`);
       return;
@@ -218,17 +222,17 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
 
     StorageService.addMaterial({
       code: finalCode,
-      name: name.trim(),
-      unit: unit.trim() || 'Bộ',
-      category: category.trim(),
-      packageNo: packageNo.trim(),
-      drawingNo: drawingNo.trim(),
-      manufacturer: manufacturer.trim(),
-      supplier: supplier.trim(),
+      name: cleanMaterialText(name),
+      unit: cleanMaterialText(unit) || 'Bộ',
+      category: cleanMaterialText(category),
+      packageNo: cleanMaterialText(packageNo),
+      drawingNo: cleanMaterialText(drawingNo),
+      manufacturer: cleanMaterialText(manufacturer),
+      supplier: cleanMaterialText(supplier),
       unitWeightKg: Number(unitWeightKg) || 0,
-      specification: specification.trim(),
+      specification: cleanMaterialText(specification),
       minStockAlert: Number(minStockAlert) || 0,
-      notes: notes.trim()
+      notes: cleanMaterialText(notes)
     });
 
     loadMaterials();
@@ -250,15 +254,15 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
       (cleanedNotes.startsWith('Đồng bộ từ ') || cleanedNotes.startsWith('Tự động tạo '));
 
     StorageService.updateMaterial(editingItem.id, {
-      name: name.trim(),
-      unit: unit.trim(),
-      category: category.trim(),
-      packageNo: packageNo.trim(),
-      drawingNo: drawingNo.trim(),
-      manufacturer: manufacturer.trim(),
-      supplier: supplier.trim(),
+      name: cleanMaterialText(name),
+      unit: cleanMaterialText(unit),
+      category: cleanMaterialText(category),
+      packageNo: cleanMaterialText(packageNo),
+      drawingNo: cleanMaterialText(drawingNo),
+      manufacturer: cleanMaterialText(manufacturer),
+      supplier: cleanMaterialText(supplier),
       unitWeightKg: Number(unitWeightKg) || 0,
-      specification: specification.trim(),
+      specification: cleanMaterialText(specification),
       minStockAlert: Number(minStockAlert) || 0,
       notes: isUnchangedAutoNote ? '' : cleanedNotes
     });
@@ -331,22 +335,22 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
   }, [materials]);
 
   const filtered = useMemo(() => {
-    const q = deferredSearch.trim().toLowerCase();
+    const searchTerms = buildNormalizedSearchTerms(deferredSearch);
     const filterByCat = selectedCategory !== 'all';
-    if (!q && !filterByCat) return materials;
+    if (!searchTerms && !filterByCat) return materials;
 
     const out: MaterialItem[] = [];
     for (let i = 0; i < materials.length; i++) {
       const m = materials[i];
       if (filterByCat && m.category !== selectedCategory) continue;
-      if (q) {
+      if (searchTerms) {
         const hit =
-          m.name.toLowerCase().includes(q) ||
-          m.code.toLowerCase().includes(q) ||
-          (m.packageNo ? m.packageNo.toLowerCase().includes(q) : false) ||
-          (m.drawingNo ? m.drawingNo.toLowerCase().includes(q) : false) ||
-          (m.manufacturer ? m.manufacturer.toLowerCase().includes(q) : false) ||
-          (m.supplier ? m.supplier.toLowerCase().includes(q) : false);
+          matchesSearchField(m.name, searchTerms) ||
+          matchesSearchField(m.code, searchTerms) ||
+          matchesSearchField(m.packageNo, searchTerms) ||
+          matchesSearchField(m.drawingNo, searchTerms) ||
+          matchesSearchField(m.manufacturer, searchTerms) ||
+          matchesSearchField(m.supplier, searchTerms);
         if (!hit) continue;
       }
       out.push(m);

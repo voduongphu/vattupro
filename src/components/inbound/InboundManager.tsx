@@ -22,6 +22,8 @@ import {
   formatVoucherDateVi
 } from '../../services/excelService';
 import {
+  buildNormalizedSearchTerms,
+  matchesSearchField,
   roundQty,
   sumInboundItems,
   buildDeterministicItemId,
@@ -615,13 +617,13 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
     setViewingReceipt(rcp);
   };
 
-  // Lọc danh sách phiếu tối ưu O(N)
+  // Lọc danh sách phiếu tối ưu O(N) — đồng bộ chuẩn hóa tìm kiếm với Báo cáo Nhập - Xuất - Tồn
   const filteredReceipts = useMemo(() => {
-    const q = deferredSearch.trim().toLowerCase();
+    const searchTerms = buildNormalizedSearchTerms(deferredSearch);
     const checkWh = filterWarehouse !== 'all';
 
     const filtered =
-      !q && !checkWh && !startDate && !endDate
+      !searchTerms && !checkWh && !startDate && !endDate
         ? authorizedReceipts
         : authorizedReceipts.filter((r) => {
             if (checkWh && r.warehouseId !== filterWarehouse) return false;
@@ -629,33 +631,39 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
             if (startDate && normDate < startDate) return false;
             if (endDate && normDate > endDate) return false;
 
-            if (q) {
+            if (searchTerms) {
               const headerMatch =
-                r.receiptCode.toLowerCase().includes(q) ||
-                (r.delivererName && r.delivererName.toLowerCase().includes(q)) ||
-                (r.contractNo && r.contractNo.toLowerCase().includes(q)) ||
-                (r.requestNo && r.requestNo.toLowerCase().includes(q)) ||
-                (r.departmentName && r.departmentName.toLowerCase().includes(q)) ||
-                (r.category && r.category.toLowerCase().includes(q)) ||
-                (r.notes && r.notes.toLowerCase().includes(q)) ||
-                r.packingListNo.toLowerCase().includes(q) ||
-                r.shipment.toLowerCase().includes(q) ||
-                r.supplier.toLowerCase().includes(q) ||
-                (r.manufacturer && r.manufacturer.toLowerCase().includes(q));
+                matchesSearchField(r.receiptCode, searchTerms) ||
+                matchesSearchField(r.delivererName, searchTerms) ||
+                matchesSearchField(r.contractNo, searchTerms) ||
+                matchesSearchField(r.requestNo, searchTerms) ||
+                matchesSearchField(r.departmentName, searchTerms) ||
+                matchesSearchField(r.category, searchTerms) ||
+                matchesSearchField(r.notes, searchTerms) ||
+                matchesSearchField(r.packingListNo, searchTerms) ||
+                matchesSearchField(r.shipment, searchTerms) ||
+                matchesSearchField(r.supplier, searchTerms) ||
+                matchesSearchField(r.manufacturer, searchTerms) ||
+                matchesSearchField(r.warehouseName, searchTerms);
 
               if (headerMatch) return true;
 
-              const items = r.items;
+              const items = r.items || [];
               for (let i = 0; i < items.length; i++) {
                 const it = items[i];
                 if (
-                  it.materialName.toLowerCase().includes(q) ||
-                  it.materialCode.toLowerCase().includes(q) ||
-                  (it.batchCode && it.batchCode.toLowerCase().includes(q)) ||
-                  it.packageNo.toLowerCase().includes(q) ||
-                  it.packageName.toLowerCase().includes(q) ||
-                  it.drawingNo.toLowerCase().includes(q) ||
-                  (it.storageLocation && it.storageLocation.toLowerCase().includes(q))
+                  matchesSearchField(it.materialName, searchTerms) ||
+                  matchesSearchField(it.materialCode, searchTerms) ||
+                  matchesSearchField(it.batchCode, searchTerms) ||
+                  matchesSearchField(it.packingListNo, searchTerms) ||
+                  matchesSearchField(it.shipment, searchTerms) ||
+                  matchesSearchField(it.packageNo, searchTerms) ||
+                  matchesSearchField(it.packageName, searchTerms) ||
+                  matchesSearchField(it.drawingNo, searchTerms) ||
+                  matchesSearchField(it.category, searchTerms) ||
+                  matchesSearchField(it.manufacturer, searchTerms) ||
+                  matchesSearchField(it.supplier, searchTerms) ||
+                  matchesSearchField(it.storageLocation, searchTerms)
                 ) {
                   return true;
                 }
@@ -831,19 +839,22 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
 
   const filteredDetailItems = useMemo(() => {
     if (!viewingReceipt) return [];
-    const q = deferredDetailSearch.trim().toLowerCase();
-    if (!q) return viewingReceipt.items;
+    const searchTerms = buildNormalizedSearchTerms(deferredDetailSearch);
+    if (!searchTerms) return viewingReceipt.items;
     return viewingReceipt.items.filter(
       (it) =>
-        it.materialName.toLowerCase().includes(q) ||
-        it.materialCode.toLowerCase().includes(q) ||
-        (it.batchCode && it.batchCode.toLowerCase().includes(q)) ||
-        it.packageNo.toLowerCase().includes(q) ||
-        it.packageName.toLowerCase().includes(q) ||
-        it.packingListNo.toLowerCase().includes(q) ||
-        it.drawingNo.toLowerCase().includes(q) ||
-        it.category.toLowerCase().includes(q) ||
-        (it.storageLocation && it.storageLocation.toLowerCase().includes(q))
+        matchesSearchField(it.materialName, searchTerms) ||
+        matchesSearchField(it.materialCode, searchTerms) ||
+        matchesSearchField(it.batchCode, searchTerms) ||
+        matchesSearchField(it.packageNo, searchTerms) ||
+        matchesSearchField(it.packageName, searchTerms) ||
+        matchesSearchField(it.packingListNo, searchTerms) ||
+        matchesSearchField(it.shipment, searchTerms) ||
+        matchesSearchField(it.drawingNo, searchTerms) ||
+        matchesSearchField(it.category, searchTerms) ||
+        matchesSearchField(it.manufacturer, searchTerms) ||
+        matchesSearchField(it.supplier, searchTerms) ||
+        matchesSearchField(it.storageLocation, searchTerms)
     );
   }, [viewingReceipt, deferredDetailSearch]);
 
@@ -1035,7 +1046,7 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
             <Package className="w-4 h-4 text-blue-600" />
           </div>
           <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-blue-700 font-mono tabular-nums">
-            {kpiSummary.totalQty.toLocaleString('vi-VN')}
+            {kpiSummary.totalQty.toLocaleString('vi-VN', { maximumFractionDigits: 4 })}
           </div>
           <div className="text-[11px] text-slate-400 mt-0.5">Tổng SL đã nhập kho</div>
         </div>
@@ -1046,8 +1057,8 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
             <Scale className="w-4 h-4 text-emerald-600" />
           </div>
           <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-emerald-700 font-mono tabular-nums">
-            {kpiSummary.totalWeightKg.toLocaleString('en-US', {
-              minimumFractionDigits: 2,
+            {kpiSummary.totalWeightKg.toLocaleString('vi-VN', {
+              minimumFractionDigits: 0,
               maximumFractionDigits: 2
             })}
           </div>
@@ -1393,11 +1404,11 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
                         </div>
                       </td>
                       <td className="p-3 text-right font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
-                        {rowSums.totalQuantity.toLocaleString('vi-VN')}
+                        {rowSums.totalQuantity.toLocaleString('vi-VN', { maximumFractionDigits: 4 })}
                       </td>
                       <td className="p-3 text-right font-mono font-bold text-emerald-700 tabular-nums whitespace-nowrap">
-                        {rowSums.totalWeightKg.toLocaleString('en-US', {
-                          minimumFractionDigits: 2,
+                        {rowSums.totalWeightKg.toLocaleString('vi-VN', {
+                          minimumFractionDigits: 0,
                           maximumFractionDigits: 2
                         })}
                       </td>
@@ -1519,7 +1530,7 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
                       <span>{viewingReceipt.items.length.toLocaleString('vi-VN')} mục hàng</span> |{' '}
                       <span>Tổng SL:</span>{' '}
                       <strong className="text-blue-700 font-mono">
-                        {viewingReceiptTotals.totalQuantity.toLocaleString('vi-VN')}
+                        {viewingReceiptTotals.totalQuantity.toLocaleString('vi-VN', { maximumFractionDigits: 4 })}
                       </strong>
                     </p>
                   </div>
@@ -1715,18 +1726,20 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
                               </td>
                               <td className="p-2.5 text-right font-bold font-mono text-slate-900 tabular-nums">
                                 {roundQty(it.quantity) > 0
-                                  ? roundQty(it.quantity).toLocaleString('vi-VN')
+                                  ? roundQty(it.quantity).toLocaleString('vi-VN', {
+                                      maximumFractionDigits: 4
+                                    })
                                   : '-'}
                               </td>
                               <td className="p-2.5 text-center" data-user-content="true">{it.unit}</td>
                               <td className="p-2.5 text-right font-bold font-mono text-emerald-700 tabular-nums">
-                                {Number(it.weightKg || 0).toLocaleString('en-US', {
-                                  minimumFractionDigits: 2,
+                                {Number(it.weightKg || 0).toLocaleString('vi-VN', {
+                                  minimumFractionDigits: 0,
                                   maximumFractionDigits: 2
                                 })}
                               </td>
                               <td className="p-2.5 text-right font-mono text-slate-700 tabular-nums">
-                                {lineTotal > 0 ? lineTotal.toLocaleString('en-US') : '-'}
+                                {lineTotal > 0 ? lineTotal.toLocaleString('vi-VN') : '-'}
                               </td>
                               <td className="p-2.5 text-[11px] font-medium text-emerald-800">
                                 {it.storageLocation ? (
@@ -1757,19 +1770,21 @@ export const InboundManager: React.FC<InboundManagerProps> = ({
                         <td></td>
                         <td className="p-2.5 text-right text-blue-700 font-mono tabular-nums">
                           {detailTotals.totalQuantity > 0
-                            ? detailTotals.totalQuantity.toLocaleString('vi-VN')
+                            ? detailTotals.totalQuantity.toLocaleString('vi-VN', {
+                                maximumFractionDigits: 4
+                              })
                             : '-'}
                         </td>
                         <td></td>
                         <td className="p-2.5 text-right text-emerald-700 font-mono tabular-nums">
-                          {detailTotals.totalWeightKg.toLocaleString('en-US', {
-                            minimumFractionDigits: 2,
+                          {detailTotals.totalWeightKg.toLocaleString('vi-VN', {
+                            minimumFractionDigits: 0,
                             maximumFractionDigits: 2
                           })}
                         </td>
                         <td className="p-2.5 text-right font-mono tabular-nums">
                           {detailTotals.totalAmount > 0
-                            ? detailTotals.totalAmount.toLocaleString('en-US')
+                            ? detailTotals.totalAmount.toLocaleString('vi-VN')
                             : '-'}
                         </td>
                         <td></td>

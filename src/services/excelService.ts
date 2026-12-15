@@ -6,7 +6,7 @@ import {
   OutboundItemDetail,
   MaterialItem
 } from '../types/inventory';
-import { roundQty, sumInboundItems, sumOutboundItems } from '../utils/additiveMerge';
+import { cleanMaterialText, roundQty, sumInboundItems, sumOutboundItems } from '../utils/additiveMerge';
 import { numberToVietnameseMoneyWords } from '../utils/vietnameseMoneyWords';
 import {
   getInboundReceiptCodeColPriority,
@@ -595,8 +595,8 @@ export function parseNum(val: unknown): number {
 
 function cleanCellText(val: unknown): string {
   if (val === null || val === undefined) return '';
-  const s = String(val).trim();
-  if (s === '-' || s === '–' || s === '—') return '';
+  const s = cleanMaterialText(String(val));
+  if (!s || s === '-' || s === '–' || s === '—') return '';
   return s;
 }
 

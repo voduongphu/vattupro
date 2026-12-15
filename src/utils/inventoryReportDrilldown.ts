@@ -9,8 +9,10 @@ import {
 } from '../types/inventory';
 import {
   buildPackageMergeKey,
+  cleanStockCodeValue,
   cleanStockDisplayValue,
   isVoucherCodeLike,
+  normStockCodeKeyPart,
   normStockKeyPart,
   stripKienXuatLabel
 } from '../services/storage';
@@ -126,7 +128,7 @@ export function buildInventoryReportTargetKey(record: InventoryStockRecord): str
   const plKey = normStockKeyPart(record.packingListNo);
   const shpKey = normStockKeyPart(record.shipment);
   const pkgKey = buildPackageMergeKey(cleanPkgNo, cleanPkgName);
-  const mCodeKey = normStockKeyPart(record.materialCode);
+  const mCodeKey = normStockCodeKeyPart(record.materialCode);
   const mNameKey =
     record.materialName && record.materialName !== 'Vật tư'
       ? normStockKeyPart(record.materialName)
@@ -365,6 +367,7 @@ export function findRelatedVouchersForStockRecord(params: {
   const keysByWhPlShpMat = new Map<string, string[]>();
   const keysByWhMat = new Map<string, string[]>();
   const keysByWhCode = new Map<string, string[]>();
+  const keysByWhName = new Map<string, string[]>();
 
   for (let i = 0; i < sortedInbounds.length; i++) {
     const receipt = sortedInbounds[i];
@@ -380,7 +383,7 @@ export function findRelatedVouchersForStockRecord(params: {
       const item = items[j];
       const dispPkgNo = cleanStockDisplayValue(stripKienXuatLabel(item.packageNo), 'N/A');
       const dispPkgName = cleanStockDisplayValue(stripKienXuatLabel(item.packageName), '');
-      const dispCode = cleanStockDisplayValue(item.materialCode, 'N/A');
+      const dispCode = cleanStockCodeValue(item.materialCode, 'N/A');
       const pkgKey = buildPackageMergeKey(dispPkgNo, dispPkgName);
 
       const resolved = resolveActualPlAndShp(
@@ -426,6 +429,9 @@ export function findRelatedVouchersForStockRecord(params: {
         if (mCodeKey !== 'N/A') {
           pushIdxKey(keysByWhCode, `${whId}__${mCodeKey}`, key);
         }
+        if (mNameKey !== 'N/A') {
+          pushIdxKey(keysByWhName, `${whId}__${mNameKey}`, key);
+        }
       } else {
         if (isReturn) {
           entry.returnInboundQuantity += itemQty;
@@ -459,7 +465,7 @@ export function findRelatedVouchersForStockRecord(params: {
       const item = items[j];
       const dispPkgNo = cleanStockDisplayValue(stripKienXuatLabel(item.packageNo), 'N/A');
       const dispPkgName = cleanStockDisplayValue(stripKienXuatLabel(item.packageName), '');
-      const dispCode = cleanStockDisplayValue(item.materialCode, 'N/A');
+      const dispCode = cleanStockCodeValue(item.materialCode, 'N/A');
       const pkgKey = buildPackageMergeKey(dispPkgNo, dispPkgName);
       const legacyBatchKey = buildPackageMergeKey(item.batchCode, '');
 
@@ -620,6 +626,10 @@ export function findRelatedVouchersForStockRecord(params: {
         consumeFromCandidateList(keysByWhCode.get(`${whId}__${mCodeKey}`), pkgKey, false);
       }
 
+      if ((remQty > 0 || remW > 0) && mNameKey !== 'N/A') {
+        consumeFromCandidateList(keysByWhName.get(`${whId}__${mNameKey}`), pkgKey, false);
+      }
+
       if (remQty > 0 || remW > 0 || (itemQty === 0 && itemW === 0)) {
         if (exactEntry) {
           applyOutToEntry(exactEntry, remQty, remW, 'exact');
@@ -713,6 +723,7 @@ export function findRelatedVouchersForStockRecord(params: {
   const posByPlShpMat = new Map<string, string[]>();
   const posByMat = new Map<string, string[]>();
   const posByCode = new Map<string, string[]>();
+  const posByName = new Map<string, string[]>();
   const negKeys: string[] = [];
 
   reportMap.forEach((entry, key) => {
@@ -724,6 +735,9 @@ export function findRelatedVouchersForStockRecord(params: {
       pushIdxKey(posByMat, `${mCodeKey}__${mNameKey}`, key);
       if (mCodeKey !== 'N/A') {
         pushIdxKey(posByCode, mCodeKey, key);
+      }
+      if (mNameKey !== 'N/A') {
+        pushIdxKey(posByName, mNameKey, key);
       }
     } else if (netQty < 0 || (netQty === 0 && netW < 0)) {
       negKeys.push(key);
@@ -749,7 +763,8 @@ export function findRelatedVouchersForStockRecord(params: {
           `${negMeta.plKey}__${negMeta.shpKey}__${negMeta.mCodeKey}__${negMeta.mNameKey}`
         ),
         posByMat.get(`${negMeta.mCodeKey}__${negMeta.mNameKey}`),
-        negMeta.mCodeKey !== 'N/A' ? posByCode.get(negMeta.mCodeKey) : undefined
+        negMeta.mCodeKey !== 'N/A' ? posByCode.get(negMeta.mCodeKey) : undefined,
+        negMeta.mNameKey !== 'N/A' ? posByName.get(negMeta.mNameKey) : undefined
       ];
 
       const triedPosKeys = new Set<string>();

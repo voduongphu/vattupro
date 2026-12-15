@@ -18,6 +18,10 @@ import {
 } from '../utils/mgmerGenerator';
 import {
   createEmptyTombstones,
+  cleanMaterialText,
+  cleanMaterialCode,
+  buildNormalizedSearchTerms,
+  matchesSearchField,
   normKey,
   normUserKey,
   computeEmailAuthDigest,
@@ -519,13 +523,19 @@ export function stripKienXuatLabel(raw: string | undefined | null): string {
 
 export function cleanStockDisplayValue(raw: string | undefined | null, fallback = 'N/A'): string {
   if (!raw) return fallback;
-  const trimmed = String(raw).normalize('NFC').trim().replace(/\s+/g, ' ');
+  const trimmed = cleanMaterialText(raw);
   if (!trimmed) return fallback;
   const upper = trimmed.toUpperCase();
   if (upper === 'N/A' || upper === 'NA' || upper === '-' || upper === '--') {
     return fallback;
   }
   return trimmed;
+}
+
+export function cleanStockCodeValue(raw: string | undefined | null, fallback = 'N/A'): string {
+  const cleaned = cleanStockDisplayValue(raw, fallback);
+  if (cleaned === fallback) return fallback;
+  return cleanMaterialCode(cleaned) || fallback;
 }
 
 function collectMeaningfulLocations(target: Set<string>, raw?: string | null): void {
@@ -541,6 +551,11 @@ function collectMeaningfulLocations(target: Set<string>, raw?: string | null): v
 
 export function normStockKeyPart(raw: string | undefined | null): string {
   const cleaned = cleanStockDisplayValue(raw, 'N/A');
+  return cleaned === 'N/A' ? 'N/A' : cleaned.toUpperCase();
+}
+
+export function normStockCodeKeyPart(raw: string | undefined | null): string {
+  const cleaned = cleanStockCodeValue(raw, 'N/A');
   return cleaned === 'N/A' ? 'N/A' : cleaned.toUpperCase();
 }
 
@@ -812,6 +827,7 @@ export function buildAggregatedRecords(
   const keysByWhPlShpMat = new Map<string, string[]>();
   const keysByWhMat = new Map<string, string[]>();
   const keysByWhCode = new Map<string, string[]>();
+  const keysByWhName = new Map<string, string[]>();
 
   // Sắp xếp phiếu nhập/xuất theo thứ tự tất định (Ngày chứng từ -> updatedAt -> Mã phiếu) để kết quả FIFO và khối lượng tồn luôn giống hệt nhau trên mọi thiết bị
   const sortedInbounds = [...inbounds].sort((a, b) => {
@@ -932,7 +948,7 @@ export function buildAggregatedRecords(
       const item = items[j];
       const dispPkgNo = cleanStockDisplayValue(stripKienXuatLabel(item.packageNo), 'N/A');
       const dispPkgName = cleanStockDisplayValue(stripKienXuatLabel(item.packageName), '');
-      const dispCode = cleanStockDisplayValue(item.materialCode, 'N/A');
+      const dispCode = cleanStockCodeValue(item.materialCode, 'N/A');
       const pkgKey = buildPackageMergeKey(dispPkgNo, dispPkgName);
 
       const resolvedPlShp = resolveActualPlAndShp(
@@ -1001,6 +1017,9 @@ export function buildAggregatedRecords(
         if (mCodeKey !== 'N/A') {
           pushIndexKey(keysByWhCode, `${whId}__${mCodeKey}`, key);
         }
+        if (mNameKey !== 'N/A') {
+          pushIndexKey(keysByWhName, `${whId}__${mNameKey}`, key);
+        }
       } else {
         if (isReturn) {
           entry.returnInboundQuantity += itemQty;
@@ -1044,7 +1063,7 @@ export function buildAggregatedRecords(
       const item = items[j];
       const dispPkgNo = cleanStockDisplayValue(stripKienXuatLabel(item.packageNo), 'N/A');
       const dispPkgName = cleanStockDisplayValue(stripKienXuatLabel(item.packageName), '');
-      const dispCode = cleanStockDisplayValue(item.materialCode, 'N/A');
+      const dispCode = cleanStockCodeValue(item.materialCode, 'N/A');
       const pkgKey = buildPackageMergeKey(dispPkgNo, dispPkgName);
       const legacyBatchKey = buildPackageMergeKey(item.batchCode, '');
 
@@ -1217,6 +1236,11 @@ export function buildAggregatedRecords(
         consumeFromCandidateList(keysByWhCode.get(`${whId}__${mCodeKey}`), pkgKey, false);
       }
 
+      // 5b. Đối trừ FIFO cùng Kho + Tên VT chuẩn hóa (xử lý trường hợp phiếu xuất có mã vật tư tự sinh/lệch với phiếu nhập nhưng cùng đúng tên vật tư -> tránh báo tồn âm ảo)
+      if ((remQty > 0 || remW > 0) && mNameKey !== 'N/A') {
+        consumeFromCandidateList(keysByWhName.get(`${whId}__${mNameKey}`), pkgKey, false);
+      }
+
       // 6. Phần vượt tồn thực sự hoặc kỳ lọc không có phiếu nhập tương ứng
       if (remQty > 0 || remW > 0 || (itemQty === 0 && itemW === 0)) {
         if (exactEntry) {
@@ -1271,7 +1295,7 @@ export function mergeRecordsForInventoryReport(records: InventoryStockRecord[]):
     const plKey = normStockKeyPart(r.packingListNo);
     const shpKey = normStockKeyPart(r.shipment);
     const pkgKey = buildPackageMergeKey(cleanPkgNo, cleanPkgName);
-    const mCodeKey = normStockKeyPart(r.materialCode);
+    const mCodeKey = normStockCodeKeyPart(r.materialCode);
     const mNameKey =
       r.materialName && r.materialName !== 'Vật tư' ? normStockKeyPart(r.materialName) : 'N/A';
 
@@ -1287,7 +1311,7 @@ export function mergeRecordsForInventoryReport(records: InventoryStockRecord[]):
         warehouseId: r.warehouseId,
         warehouseName: r.warehouseName,
         warehouseNames: whSet,
-        materialCode: cleanStockDisplayValue(r.materialCode, 'N/A'),
+        materialCode: cleanStockCodeValue(r.materialCode, 'N/A'),
         materialName: cleanStockDisplayValue(r.materialName, 'Vật tư'),
         unit: cleanStockDisplayValue(r.unit, 'Bộ'),
         packingListNo: cleanStockDisplayValue(r.packingListNo, 'N/A'),
@@ -1329,7 +1353,7 @@ export function mergeRecordsForInventoryReport(records: InventoryStockRecord[]):
         entry.warehouseNames.add(r.warehouseName);
       }
       mergeAggMetadata(entry, {
-        materialCode: cleanStockDisplayValue(r.materialCode, 'N/A'),
+        materialCode: cleanStockCodeValue(r.materialCode, 'N/A'),
         materialName: cleanStockDisplayValue(r.materialName, 'Vật tư'),
         unit: cleanStockDisplayValue(r.unit, 'Bộ'),
         packingListNo: cleanStockDisplayValue(r.packingListNo, 'N/A'),
@@ -1350,6 +1374,7 @@ export function mergeRecordsForInventoryReport(records: InventoryStockRecord[]):
   const posByPlShpMat = new Map<string, string[]>();
   const posByMat = new Map<string, string[]>();
   const posByCode = new Map<string, string[]>();
+  const posByName = new Map<string, string[]>();
   const negKeys: string[] = [];
 
   reportMap.forEach((entry, key) => {
@@ -1362,6 +1387,9 @@ export function mergeRecordsForInventoryReport(records: InventoryStockRecord[]):
       pushIndexKey(posByMat, `${meta.mCodeKey}__${meta.mNameKey}`, key);
       if (meta.mCodeKey !== 'N/A') {
         pushIndexKey(posByCode, meta.mCodeKey, key);
+      }
+      if (meta.mNameKey !== 'N/A') {
+        pushIndexKey(posByName, meta.mNameKey, key);
       }
     } else if (netQty < 0 || (netQty === 0 && netW < 0)) {
       negKeys.push(key);
@@ -1384,7 +1412,8 @@ export function mergeRecordsForInventoryReport(records: InventoryStockRecord[]):
       const candidatePools: Array<string[] | undefined> = [
         posByPlShpMat.get(`${negMeta.plKey}__${negMeta.shpKey}__${negMeta.mCodeKey}__${negMeta.mNameKey}`),
         posByMat.get(`${negMeta.mCodeKey}__${negMeta.mNameKey}`),
-        negMeta.mCodeKey !== 'N/A' ? posByCode.get(negMeta.mCodeKey) : undefined
+        negMeta.mCodeKey !== 'N/A' ? posByCode.get(negMeta.mCodeKey) : undefined,
+        negMeta.mNameKey !== 'N/A' ? posByName.get(negMeta.mNameKey) : undefined
       ];
 
       const triedPosKeys = new Set<string>();
@@ -1542,41 +1571,41 @@ export function applyStockAttributeFilters(
       : '';
   const plQ =
     filter.packingListNo && filter.packingListNo !== 'all'
-      ? filter.packingListNo.normalize('NFC').toLowerCase().trim()
+      ? cleanMaterialText(filter.packingListNo).toLowerCase()
       : '';
   const shpQ =
     filter.shipment && filter.shipment !== 'all'
-      ? filter.shipment.normalize('NFC').toLowerCase().trim()
+      ? cleanMaterialText(filter.shipment).toLowerCase()
       : '';
   const makerQ =
     filter.manufacturer && filter.manufacturer !== 'all'
-      ? filter.manufacturer.normalize('NFC').toLowerCase().trim()
+      ? cleanMaterialText(filter.manufacturer).toLowerCase()
       : '';
   const supQ =
     filter.supplier && filter.supplier !== 'all'
-      ? filter.supplier.normalize('NFC').toLowerCase().trim()
+      ? cleanMaterialText(filter.supplier).toLowerCase()
       : '';
   const pkgNoQ =
     filter.packageNo && filter.packageNo !== 'all'
-      ? filter.packageNo.normalize('NFC').toLowerCase().trim()
+      ? cleanMaterialText(filter.packageNo).toLowerCase()
       : '';
   const pkgNameQ =
     filter.packageName && filter.packageName !== 'all'
-      ? filter.packageName.normalize('NFC').toLowerCase().trim()
+      ? cleanMaterialText(filter.packageName).toLowerCase()
       : '';
   const catQ =
     filter.category && filter.category !== 'all'
-      ? filter.category.normalize('NFC').toLowerCase().trim()
+      ? cleanMaterialText(filter.category).toLowerCase()
       : '';
   const dwgQ =
     filter.drawingNo && filter.drawingNo !== 'all'
-      ? filter.drawingNo.normalize('NFC').toLowerCase().trim()
+      ? cleanMaterialText(filter.drawingNo).toLowerCase()
       : '';
   const locQ =
     filter.storageLocation && filter.storageLocation !== 'all'
-      ? filter.storageLocation.normalize('NFC').toLowerCase().trim()
+      ? cleanMaterialText(filter.storageLocation).toLowerCase()
       : '';
-  const searchQ = filter.searchQuery ? filter.searchQuery.normalize('NFC').toLowerCase().trim() : '';
+  const searchTerms = buildNormalizedSearchTerms(filter.searchQuery);
 
   if (
     !allowedSet &&
@@ -1590,7 +1619,7 @@ export function applyStockAttributeFilters(
     !catQ &&
     !dwgQ &&
     !locQ &&
-    !searchQ
+    !searchTerms
   ) {
     return baseRecords;
   }
@@ -1600,28 +1629,28 @@ export function applyStockAttributeFilters(
     const r = baseRecords[i];
     if (allowedSet && !allowedSet.has(r.warehouseId)) continue;
     if (whId && r.warehouseId !== whId) continue;
-    if (plQ && !r.packingListNo.toLowerCase().includes(plQ)) continue;
-    if (shpQ && !r.shipment.toLowerCase().includes(shpQ)) continue;
-    if (makerQ && !r.manufacturer.toLowerCase().includes(makerQ)) continue;
-    if (supQ && !r.supplier.toLowerCase().includes(supQ)) continue;
-    if (pkgNoQ && !r.packageNo.toLowerCase().includes(pkgNoQ)) continue;
-    if (pkgNameQ && !r.packageName.toLowerCase().includes(pkgNameQ)) continue;
-    if (catQ && !r.category.toLowerCase().includes(catQ)) continue;
-    if (dwgQ && !r.drawingNo.toLowerCase().includes(dwgQ)) continue;
-    if (locQ && !(r.storageLocation || '').toLowerCase().includes(locQ)) continue;
-    if (searchQ) {
+    if (plQ && !cleanMaterialText(r.packingListNo).toLowerCase().includes(plQ)) continue;
+    if (shpQ && !cleanMaterialText(r.shipment).toLowerCase().includes(shpQ)) continue;
+    if (makerQ && !cleanMaterialText(r.manufacturer).toLowerCase().includes(makerQ)) continue;
+    if (supQ && !cleanMaterialText(r.supplier).toLowerCase().includes(supQ)) continue;
+    if (pkgNoQ && !cleanMaterialText(r.packageNo).toLowerCase().includes(pkgNoQ)) continue;
+    if (pkgNameQ && !cleanMaterialText(r.packageName).toLowerCase().includes(pkgNameQ)) continue;
+    if (catQ && !cleanMaterialText(r.category).toLowerCase().includes(catQ)) continue;
+    if (dwgQ && !cleanMaterialText(r.drawingNo).toLowerCase().includes(dwgQ)) continue;
+    if (locQ && !cleanMaterialText(r.storageLocation).toLowerCase().includes(locQ)) continue;
+    if (searchTerms) {
       const hit =
-        r.materialName.toLowerCase().includes(searchQ) ||
-        r.materialCode.toLowerCase().includes(searchQ) ||
-        r.packingListNo.toLowerCase().includes(searchQ) ||
-        r.shipment.toLowerCase().includes(searchQ) ||
-        r.packageName.toLowerCase().includes(searchQ) ||
-        r.packageNo.toLowerCase().includes(searchQ) ||
-        r.drawingNo.toLowerCase().includes(searchQ) ||
-        r.category.toLowerCase().includes(searchQ) ||
-        r.manufacturer.toLowerCase().includes(searchQ) ||
-        r.supplier.toLowerCase().includes(searchQ) ||
-        (r.storageLocation || '').toLowerCase().includes(searchQ);
+        matchesSearchField(r.materialName, searchTerms) ||
+        matchesSearchField(r.materialCode, searchTerms) ||
+        matchesSearchField(r.packingListNo, searchTerms) ||
+        matchesSearchField(r.shipment, searchTerms) ||
+        matchesSearchField(r.packageName, searchTerms) ||
+        matchesSearchField(r.packageNo, searchTerms) ||
+        matchesSearchField(r.drawingNo, searchTerms) ||
+        matchesSearchField(r.category, searchTerms) ||
+        matchesSearchField(r.manufacturer, searchTerms) ||
+        matchesSearchField(r.supplier, searchTerms) ||
+        matchesSearchField(r.storageLocation, searchTerms);
       if (!hit) continue;
     }
     result.push(r);

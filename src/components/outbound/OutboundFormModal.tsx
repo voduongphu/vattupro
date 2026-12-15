@@ -17,6 +17,11 @@ import {
 } from '../../utils/voucherFormDirty';
 import { formatExcelDate } from '../../services/excelService';
 import {
+  cleanMaterialCode,
+  cleanMaterialText,
+  normalizeMaterialNameLookupKey,
+  buildNormalizedSearchTerms,
+  matchesSearchField,
   normKey,
   normUserKey,
   roundQty,
@@ -530,7 +535,8 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
   const materialMap = useMemo(() => {
     const map = new Map<string, MaterialItem>();
     for (let i = 0; i < materials.length; i++) {
-      map.set(materials[i].code.toLowerCase(), materials[i]);
+      const codeKey = normKey(materials[i].code);
+      if (codeKey) map.set(codeKey, materials[i]);
     }
     return map;
   }, [materials]);
@@ -538,7 +544,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
   const materialNameMap = useMemo(() => {
     const map = new Map<string, MaterialItem>();
     for (let i = 0; i < materials.length; i++) {
-      const key = (materials[i].name || '').normalize('NFC').trim().toLowerCase();
+      const key = normalizeMaterialNameLookupKey(materials[i].name);
       if (key && !map.has(key)) {
         map.set(key, materials[i]);
       }
@@ -562,7 +568,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       const st = stockRecords[i];
       const nextScore = scoreStock(st);
 
-      const codeKey = (st.materialCode || '').trim().toLowerCase();
+      const codeKey = normKey(st.materialCode);
       if (codeKey) {
         const existing = byCode.get(codeKey);
         if (
@@ -574,7 +580,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
         }
       }
 
-      const nameKey = (st.materialName || '').normalize('NFC').trim().toLowerCase();
+      const nameKey = normalizeMaterialNameLookupKey(st.materialName);
       if (nameKey) {
         const existing = byName.get(nameKey);
         if (
@@ -976,8 +982,8 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       const nameToCode = new Map<string, string>();
       for (const row of prev) {
         if (autoIds.has(row.id)) continue;
-        const nKey = row.materialName.normalize('NFC').trim().toLowerCase();
-        const cVal = row.materialCode.trim();
+        const nKey = normalizeMaterialNameLookupKey(row.materialName);
+        const cVal = cleanMaterialCode(row.materialCode);
         if (nKey && cVal && !nameToCode.has(nKey)) {
           nameToCode.set(nKey, cVal);
         }
@@ -986,10 +992,10 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       let changed = false;
       const next = prev.map((it) => {
         if (!autoIds.has(it.id)) return it;
-        const cleanName = it.materialName.trim();
+        const cleanName = cleanMaterialText(it.materialName);
         if (!cleanName) return it;
 
-        const nameKey = cleanName.normalize('NFC').toLowerCase();
+        const nameKey = normalizeMaterialNameLookupKey(cleanName);
         let nextCode = nameToCode.get(nameKey);
         if (!nextCode) {
           const effCat = (it.category || '').trim() || headerCat;
@@ -1031,8 +1037,8 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     const targetRow = snapshot.find((it) => it.id === rowId);
     if (!targetRow) return;
 
-    const cleanName = (targetRow.materialName || '').trim();
-    const nameKey = cleanName ? cleanName.normalize('NFC').toLowerCase() : '';
+    const cleanName = cleanMaterialText(targetRow.materialName);
+    const nameKey = normalizeMaterialNameLookupKey(cleanName);
 
     if (!options?.forceNew && nameKey) {
       const stockMatch = stockByNameMap.get(nameKey);
@@ -1049,13 +1055,13 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       const sameNameRow = snapshot.find(
         (it) =>
           it.id !== rowId &&
-          it.materialCode.trim().length > 0 &&
-          it.materialName.normalize('NFC').trim().toLowerCase() === nameKey
+          cleanMaterialCode(it.materialCode).length > 0 &&
+          normalizeMaterialNameLookupKey(it.materialName) === nameKey
       );
       if (sameNameRow) {
         setFormItems((prev) =>
           prev.map((it) =>
-            it.id === rowId ? { ...it, materialCode: sameNameRow.materialCode.trim() } : it
+            it.id === rowId ? { ...it, materialCode: cleanMaterialCode(sameNameRow.materialCode) } : it
           )
         );
         autoCodedRowIdsRef.current.add(rowId);
@@ -1100,8 +1106,8 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     const usedCodes = collectAllUsedCodesForForm(sourceItems);
     const sameNameCodes = new Map<string, string>();
     for (const row of sourceItems) {
-      const nKey = row.materialName.normalize('NFC').trim().toLowerCase();
-      const cVal = row.materialCode.trim();
+      const nKey = normalizeMaterialNameLookupKey(row.materialName);
+      const cVal = cleanMaterialCode(row.materialCode);
       if (nKey && cVal && !sameNameCodes.has(nKey)) {
         sameNameCodes.set(nKey, cVal);
       }
@@ -1111,7 +1117,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     let newlyGeneratedCount = 0;
 
     for (const row of targets) {
-      const nameKey = row.materialName.normalize('NFC').trim().toLowerCase();
+      const nameKey = normalizeMaterialNameLookupKey(row.materialName);
       const stockMatch = stockByNameMap.get(nameKey);
       const catMatch = materialNameMap.get(nameKey);
       const existingCode = stockMatch?.materialCode || catMatch?.code;
@@ -1174,12 +1180,12 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       copy[idx] = { ...prevRow, [field]: val };
 
       if (field === 'materialCode') {
-        const nextCode = String(val || '').trim();
+        const nextCode = cleanMaterialCode(String(val || ''));
         if (nextCode) {
           autoCodedRowIdsRef.current.delete(prevRow.id);
         }
-        const found = materialMap.get(nextCode.toLowerCase());
-        const stockHit = stockByCodeMap.get(nextCode.toLowerCase());
+        const found = materialMap.get(normKey(nextCode));
+        const stockHit = stockByCodeMap.get(normKey(nextCode));
         const pkgMatches = nextCode
           ? findAvailablePackagesForMaterial({
               index: stockPackageIndex,
@@ -1222,12 +1228,12 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
 
       if (field === 'materialName') {
         const nextName = String(val || '');
-        const cleanName = nextName.trim();
+        const cleanName = cleanMaterialText(nextName);
         const canAutoFillCode =
           !prevRow.materialCode.trim() || autoCodedRowIdsRef.current.has(prevRow.id);
 
         if (canAutoFillCode) {
-          const nameKey = cleanName ? cleanName.normalize('NFC').toLowerCase() : '';
+          const nameKey = normalizeMaterialNameLookupKey(cleanName);
           const stockByName = nameKey ? stockByNameMap.get(nameKey) : undefined;
           const catByName = nameKey ? materialNameMap.get(nameKey) : undefined;
 
@@ -1290,22 +1296,16 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
             const sameNameRow = copy.find(
               (other, otherIdx) =>
                 otherIdx !== idx &&
-                other.materialCode.trim().length > 0 &&
-                other.materialName.normalize('NFC').trim().toLowerCase() === nameKey
+                cleanMaterialCode(other.materialCode).length > 0 &&
+                normalizeMaterialNameLookupKey(other.materialName) === nameKey
             );
             if (sameNameRow) {
-              copy[idx].materialCode = sameNameRow.materialCode.trim();
+              copy[idx].materialCode = cleanMaterialCode(sameNameRow.materialCode);
               autoCodedRowIdsRef.current.add(prevRow.id);
-            } else if (!prevRow.materialCode.trim()) {
-              const usedCodes = collectAllUsedCodesForForm(copy, prevRow.id);
-              const wh = getActiveFormWarehouse();
-              const effCat = (copy[idx].category || '').trim() || formCategory.trim();
-              copy[idx].materialCode = generateSequentialMaterialCode({
-                usedCodes,
-                warehouse: wh,
-                category: effCat
-              });
-              autoCodedRowIdsRef.current.add(prevRow.id);
+            } else if (autoCodedRowIdsRef.current.has(prevRow.id)) {
+              // Không tự sinh mã mới khi người dùng đang gõ dở tên vật tư xuất để tránh tạo mã ảo lệch với phiếu nhập
+              copy[idx].materialCode = '';
+              autoCodedRowIdsRef.current.delete(prevRow.id);
             }
           }
         }
@@ -1315,7 +1315,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
         const nextQty = Math.max(0, roundQty(val));
         const prevQty = roundQty(prevRow.quantity);
         const currW = Number(prevRow.weightKg) || 0;
-        const found = materialMap.get(String(copy[idx].materialCode || '').trim().toLowerCase());
+        const found = materialMap.get(normKey(copy[idx].materialCode));
         if (found && found.unitWeightKg && found.unitWeightKg > 0) {
           const prevAutoW = Math.round(found.unitWeightKg * prevQty * 100) / 100;
           if (currW === 0 || Math.abs(currW - prevAutoW) < 0.05) {
@@ -1377,12 +1377,12 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       startField,
       grid,
       createBlankRow: (idxOffset) => createBlankOutboundItem(idxOffset),
-      findStockByCode: (code) => stockByCodeMap.get(code.trim().toLowerCase()),
+      findStockByCode: (code) => stockByCodeMap.get(normKey(code)),
       findStockByName: (name) =>
-        stockByNameMap.get(name.normalize('NFC').trim().toLowerCase()),
-      findMaterialByCode: (code) => materialMap.get(code.trim().toLowerCase()),
+        stockByNameMap.get(normalizeMaterialNameLookupKey(name)),
+      findMaterialByCode: (code) => materialMap.get(normKey(code)),
       findMaterialByName: (name) =>
-        materialNameMap.get(name.normalize('NFC').trim().toLowerCase())
+        materialNameMap.get(normalizeMaterialNameLookupKey(name))
     });
 
     if (result.pastedRowCount === 0) return false;
@@ -1442,11 +1442,11 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     const firstColValues = grid.map((r) => (r[0] || '').trim()).filter(Boolean);
     const hasMultiCol = grid.some((r) => r.length > 1);
     const matchedCodeHits = firstColValues.filter((v) => {
-      const key = v.toLowerCase();
+      const key = normKey(v);
       return stockByCodeMap.has(key) || materialMap.has(key);
     }).length;
     const matchedNameHits = firstColValues.filter((v) => {
-      const key = v.normalize('NFC').toLowerCase();
+      const key = normalizeMaterialNameLookupKey(v);
       return stockByNameMap.has(key) || materialNameMap.has(key);
     }).length;
 
@@ -1562,21 +1562,28 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     });
     const headerCat = formCategory.trim();
     const normalizedItems: OutboundItemDetail[] = workingFormItems.map((it) => {
-      const batch = (it.batchCode || '').trim();
-      const pkg = (it.packageNo || '').trim();
+      const batch = cleanMaterialText(it.batchCode);
+      const pkg = cleanMaterialText(it.packageNo);
       const noteText = (it.note ?? it.purpose ?? '').trim();
-      const rawMatCode = it.materialCode.trim();
-      const rawDwg = (it.drawingNo || '').trim();
+      const cleanedName = cleanMaterialText(it.materialName);
+      const nameLookupKey = normalizeMaterialNameLookupKey(cleanedName);
+      let rawMatCode = cleanMaterialCode(it.materialCode);
+      if (!rawMatCode && nameLookupKey) {
+        const matchedFromStock = stockByNameMap.get(nameLookupKey);
+        const matchedFromCatalog = materialNameMap.get(nameLookupKey);
+        rawMatCode = cleanMaterialCode(matchedFromStock?.materialCode || matchedFromCatalog?.code);
+      }
+      const rawDwg = cleanMaterialText(it.drawingNo);
       return {
         ...it,
         materialCode: rawMatCode
           ? rawMatCode
-          : generateUniqueMaterialCode(usedMaterialCodes, it.materialName, {
+          : generateUniqueMaterialCode(usedMaterialCodes, cleanedName, {
               warehouse: wh,
               category: (it.category || '').trim() || headerCat
             }),
-        materialName: it.materialName.trim(),
-        unit: it.unit.trim() || 'Ống',
+        materialName: cleanedName,
+        unit: cleanMaterialText(it.unit) || 'Ống',
         batchCode: batch,
         packageNo: pkg && pkg.toUpperCase() !== 'N/A' ? pkg : 'N/A',
         drawingNo: rawDwg && rawDwg.toUpperCase() !== 'N/A' ? rawDwg : 'N/A',
@@ -1665,22 +1672,22 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
   // Tồn kho lọc cho modal chọn vật tư xuất
   const availableStockForPicker = useMemo(() => {
     if (!isPickStockOpen) return [];
-    const q = deferredStockSearch.trim().toLowerCase();
+    const searchTerms = buildNormalizedSearchTerms(deferredStockSearch);
     return stockRecords.filter((st) => {
       if (stockPickerWarehouseFilter !== 'all' && st.warehouseId !== stockPickerWarehouseFilter) {
         return false;
       }
       if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) return false;
-      if (q) {
+      if (searchTerms) {
         return (
-          st.materialName.toLowerCase().includes(q) ||
-          st.materialCode.toLowerCase().includes(q) ||
-          st.packingListNo.toLowerCase().includes(q) ||
-          st.shipment.toLowerCase().includes(q) ||
-          st.packageNo.toLowerCase().includes(q) ||
-          st.drawingNo.toLowerCase().includes(q) ||
-          (st.storageLocation && st.storageLocation.toLowerCase().includes(q)) ||
-          (st.warehouseName && st.warehouseName.toLowerCase().includes(q))
+          matchesSearchField(st.materialName, searchTerms) ||
+          matchesSearchField(st.materialCode, searchTerms) ||
+          matchesSearchField(st.packingListNo, searchTerms) ||
+          matchesSearchField(st.shipment, searchTerms) ||
+          matchesSearchField(st.packageNo, searchTerms) ||
+          matchesSearchField(st.drawingNo, searchTerms) ||
+          matchesSearchField(st.storageLocation, searchTerms) ||
+          matchesSearchField(st.warehouseName, searchTerms)
         );
       }
       return true;
@@ -1690,7 +1697,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
   // Danh sách gợi ý tồn kho khả dụng cho Quick Combobox trên Form lập phiếu xuất
   const quickStockSuggestions = useMemo(() => {
     if (!isOpen) return [];
-    const q = quickStockQuery.trim().toLowerCase();
+    const searchTerms = buildNormalizedSearchTerms(quickStockQuery);
     const records =
       stockRecords.length > 0
         ? stockRecords
@@ -1704,15 +1711,15 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
         }
         if (selectedWarehouseId && st.warehouseId !== selectedWarehouseId) return false;
         if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) return false;
-        if (!q) return true;
+        if (!searchTerms) return true;
         return (
-          st.materialCode.toLowerCase().includes(q) ||
-          st.materialName.toLowerCase().includes(q) ||
-          st.packageNo.toLowerCase().includes(q) ||
-          st.packingListNo.toLowerCase().includes(q) ||
-          st.shipment.toLowerCase().includes(q) ||
-          st.drawingNo.toLowerCase().includes(q) ||
-          (st.storageLocation && st.storageLocation.toLowerCase().includes(q))
+          matchesSearchField(st.materialCode, searchTerms) ||
+          matchesSearchField(st.materialName, searchTerms) ||
+          matchesSearchField(st.packageNo, searchTerms) ||
+          matchesSearchField(st.packingListNo, searchTerms) ||
+          matchesSearchField(st.shipment, searchTerms) ||
+          matchesSearchField(st.drawingNo, searchTerms) ||
+          matchesSearchField(st.storageLocation, searchTerms)
         );
       })
       .slice(0, 10);
@@ -1823,18 +1830,18 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
 
   // Lọc & phân trang các dòng vật tư trong form Lập / Sửa Phiếu Xuất
   const indexedFormItems = useMemo(() => {
-    const q = formItemSearch.trim().toLowerCase();
+    const searchTerms = buildNormalizedSearchTerms(formItemSearch);
     const out: { item: OutboundItemDetail; realIdx: number }[] = [];
     for (let i = 0; i < formItems.length; i++) {
       const it = formItems[i];
-      if (q) {
+      if (searchTerms) {
         const hit =
-          (it.materialCode || '').toLowerCase().includes(q) ||
-          (it.materialName || '').toLowerCase().includes(q) ||
-          (it.batchCode || '').toLowerCase().includes(q) ||
-          (it.packageNo || '').toLowerCase().includes(q) ||
-          (it.drawingNo || '').toLowerCase().includes(q) ||
-          (it.note || '').toLowerCase().includes(q);
+          matchesSearchField(it.materialCode, searchTerms) ||
+          matchesSearchField(it.materialName, searchTerms) ||
+          matchesSearchField(it.batchCode, searchTerms) ||
+          matchesSearchField(it.packageNo, searchTerms) ||
+          matchesSearchField(it.drawingNo, searchTerms) ||
+          matchesSearchField(it.note, searchTerms);
         if (!hit) continue;
       }
       out.push({ item: it, realIdx: i });
@@ -2309,12 +2316,14 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                                 </div>
                                 <div className="text-right shrink-0">
                                   <div className="font-bold text-slate-900 font-mono text-sm tabular-nums">
-                                    {st.currentQuantity.toLocaleString('vi-VN')}{' '}
+                                    {st.currentQuantity.toLocaleString('vi-VN', {
+                                      maximumFractionDigits: 4
+                                    })}{' '}
                                     <span data-user-content="true">{st.unit}</span>
                                   </div>
                                   <div className="text-[11px] font-mono text-emerald-700 tabular-nums">
-                                    {st.currentWeightKg.toLocaleString('en-US', {
-                                      minimumFractionDigits: 2,
+                                    {st.currentWeightKg.toLocaleString('vi-VN', {
+                                      minimumFractionDigits: 0,
                                       maximumFractionDigits: 2
                                     })}{' '}
                                     kg
@@ -2629,7 +2638,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                                 <input
                                   type="number"
                                   min="0"
-                                  step="0.01"
+                                  step="any"
                                   value={item.weightKg === 0 ? '' : item.weightKg}
                                   placeholder="0"
                                   onChange={(e) =>
@@ -2690,14 +2699,16 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                       <span>
                         Tổng số lượng xuất:{' '}
                         <strong className="text-rose-700 tabular-nums">
-                          {formTotals.totalQuantity.toLocaleString('vi-VN')}
+                          {formTotals.totalQuantity.toLocaleString('vi-VN', {
+                            maximumFractionDigits: 4
+                          })}
                         </strong>
                       </span>
                       <span>
                         Tổng khối lượng xuất:{' '}
                         <strong className="text-rose-700 tabular-nums">
-                          {formTotals.totalWeightKg.toLocaleString('en-US', {
-                            minimumFractionDigits: 2,
+                          {formTotals.totalWeightKg.toLocaleString('vi-VN', {
+                            minimumFractionDigits: 0,
                             maximumFractionDigits: 2
                           })}{' '}
                           Kg
@@ -3084,11 +3095,13 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                                   )}
                                 </td>
                                 <td className="p-3 text-right font-bold text-slate-900 font-mono tabular-nums whitespace-nowrap">
-                                  {st.currentQuantity.toLocaleString('vi-VN')}
+                                  {st.currentQuantity.toLocaleString('vi-VN', {
+                                    maximumFractionDigits: 4
+                                  })}
                                 </td>
                                 <td className="p-3 text-right font-mono font-medium text-emerald-700 tabular-nums whitespace-nowrap">
-                                  {st.currentWeightKg.toLocaleString('en-US', {
-                                    minimumFractionDigits: 2,
+                                  {st.currentWeightKg.toLocaleString('vi-VN', {
+                                    minimumFractionDigits: 0,
                                     maximumFractionDigits: 2
                                   })}
                                 </td>
