@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useDeferredValue, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import * as XLSX from 'xlsx';
 import {
   FileCheck2,
@@ -21,13 +21,16 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { ModalGuard, ModalCloseButton } from '../../context/ModalContext';
 import { PaginationBar } from '../common/PaginationBar';
+import { SmoothInput } from '../common/SmoothInput';
 import { StorageService } from '../../services/storage';
 import { FirestoreSyncService } from '../../services/firestoreSync';
 import { formatVoucherDateVi } from '../../services/excelService';
 import { OutboundReceipt, Warehouse } from '../../types/inventory';
 import {
+  buildNormalizedSearchTerms,
   getAuthorizedWarehouses,
   isWarehouseAuthorized,
+  matchesSearchField,
   roundQty
 } from '../../utils/additiveMerge';
 import {
@@ -55,7 +58,6 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
 
   // Search, Filter & Sort
   const [searchTerm, setSearchTerm] = useState('');
-  const deferredSearch = useDeferredValue(searchTerm);
   const [startDate, setStartDate] = useState(MGMER_START_DATE);
   const [endDate, setEndDate] = useState('');
   const [systemFilter, setSystemFilter] = useState('all');
@@ -70,7 +72,6 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
   const [viewingMgmer, setViewingMgmer] = useState<MgmerRecord | null>(null);
   const [editingMgmer, setEditingMgmer] = useState<MgmerRecord | null>(null);
   const [detailSearch, setDetailSearch] = useState('');
-  const deferredDetailSearch = useDeferredValue(detailSearch);
   const [detailPage, setDetailPage] = useState(1);
   const [detailPageSize, setDetailPageSize] = useState(50);
   const [printingMgmer, setPrintingMgmer] = useState<MgmerRecord | null>(null);
@@ -158,7 +159,7 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
   }, [allMgmerRecords]);
 
   const filteredRecords = useMemo(() => {
-    const q = deferredSearch.trim().toLowerCase();
+    const searchTerms = buildNormalizedSearchTerms(searchTerm);
     const effectiveStart = startDate && startDate >= MGMER_START_DATE ? startDate : MGMER_START_DATE;
 
     const list = allMgmerRecords.filter((rec) => {
@@ -166,22 +167,26 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
       if (endDate && rec.date > endDate) return false;
       if (systemFilter !== 'all' && rec.system !== systemFilter) return false;
 
-      if (!q) return true;
-      if (rec.mgmerCode.toLowerCase().includes(q)) return true;
-      if (rec.referencePyc.toLowerCase().includes(q)) return true;
-      if (rec.system.toLowerCase().includes(q)) return true;
-      if (rec.warehouseName.toLowerCase().includes(q)) return true;
-      if (rec.receivingParty.toLowerCase().includes(q)) return true;
-      if (rec.recipientName.toLowerCase().includes(q)) return true;
-      if (rec.recipientDepartment.toLowerCase().includes(q)) return true;
-      if (rec.sourceReceipts.some((sr) => sr.issueCode.toLowerCase().includes(q))) return true;
+      if (!searchTerms) return true;
+      if (
+        matchesSearchField(rec.mgmerCode, searchTerms) ||
+        matchesSearchField(rec.referencePyc, searchTerms) ||
+        matchesSearchField(rec.system, searchTerms) ||
+        matchesSearchField(rec.warehouseName, searchTerms) ||
+        matchesSearchField(rec.receivingParty, searchTerms) ||
+        matchesSearchField(rec.recipientName, searchTerms) ||
+        matchesSearchField(rec.recipientDepartment, searchTerms) ||
+        rec.sourceReceipts.some((sr) => matchesSearchField(sr.issueCode, searchTerms))
+      ) {
+        return true;
+      }
       return rec.items.some(
         (it) =>
-          it.materialCode.toLowerCase().includes(q) ||
-          it.materialName.toLowerCase().includes(q) ||
-          it.drawingNo.toLowerCase().includes(q) ||
-          it.packageNo.toLowerCase().includes(q) ||
-          it.remark.toLowerCase().includes(q)
+          matchesSearchField(it.materialCode, searchTerms) ||
+          matchesSearchField(it.materialName, searchTerms) ||
+          matchesSearchField(it.drawingNo, searchTerms) ||
+          matchesSearchField(it.packageNo, searchTerms) ||
+          matchesSearchField(it.remark, searchTerms)
       );
     });
 
@@ -201,12 +206,12 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
     });
 
     return sorted;
-  }, [allMgmerRecords, deferredSearch, startDate, endDate, systemFilter, sortField, sortOrder]);
+  }, [allMgmerRecords, searchTerm, startDate, endDate, systemFilter, sortField, sortOrder]);
 
   // Reset pagination when filters change
   useEffect(() => {
     setCurrentPage(1);
-  }, [deferredSearch, startDate, endDate, systemFilter, sortField, sortOrder]);
+  }, [searchTerm, startDate, endDate, systemFilter, sortField, sortOrder]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRecords.length / pageSize));
   const safeCurrentPage = Math.min(currentPage, totalPages);
@@ -236,18 +241,18 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
   // Detail modal item search & pagination
   const filteredDetailItems = useMemo(() => {
     if (!viewingMgmer) return [];
-    const q = deferredDetailSearch.trim().toLowerCase();
-    if (!q) return viewingMgmer.items;
+    const searchTerms = buildNormalizedSearchTerms(detailSearch);
+    if (!searchTerms) return viewingMgmer.items;
     return viewingMgmer.items.filter(
       (it) =>
-        it.materialCode.toLowerCase().includes(q) ||
-        it.materialName.toLowerCase().includes(q) ||
-        it.drawingNo.toLowerCase().includes(q) ||
-        it.packageNo.toLowerCase().includes(q) ||
-        it.remark.toLowerCase().includes(q) ||
-        it.sourceIssueCode.toLowerCase().includes(q)
+        matchesSearchField(it.materialCode, searchTerms) ||
+        matchesSearchField(it.materialName, searchTerms) ||
+        matchesSearchField(it.drawingNo, searchTerms) ||
+        matchesSearchField(it.packageNo, searchTerms) ||
+        matchesSearchField(it.remark, searchTerms) ||
+        matchesSearchField(it.sourceIssueCode, searchTerms)
     );
-  }, [viewingMgmer, deferredDetailSearch]);
+  }, [viewingMgmer, detailSearch]);
 
   const detailTotalPages = Math.max(1, Math.ceil(filteredDetailItems.length / detailPageSize));
   const safeDetailPage = Math.min(detailPage, detailTotalPages);
@@ -466,11 +471,11 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-3.5 sm:p-4 space-y-3">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
           <div className="md:col-span-5 relative">
-            <input
+            <SmoothInput
               type="text"
               data-quick-search="page"
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              onValueChange={setSearchTerm}
               placeholder="Tìm số MGMER, số PYC, Hạng mục/System, Mã VT, Tên VT, Bản vẽ..."
               className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-xs focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none"
             />
@@ -874,12 +879,12 @@ export const MgmerManager: React.FC<MgmerManagerProps> = ({ quickSearchSignal = 
 
                 {/* Search within MGMER items */}
                 <div className="relative">
-                  <input
+                  <SmoothInput
                     type="text"
                     data-quick-search="modal"
                     value={detailSearch}
-                    onChange={(e) => {
-                      setDetailSearch(e.target.value);
+                    onValueChange={(val) => {
+                      setDetailSearch(val);
                       setDetailPage(1);
                     }}
                     placeholder="Tìm nhanh Bản vẽ số, Mã vật tư, Diễn giải, Mã kiện hàng, Ghi chú..."

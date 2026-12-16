@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useMemo, useDeferredValue, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { InboundReceipt, InboundItemDetail, Warehouse, MaterialItem } from '../../types/inventory';
 import { StorageService } from '../../services/storage';
 import { PaginationBar } from '../common/PaginationBar';
+import { SmoothInput } from '../common/SmoothInput';
 import { ModalGuard, ModalCloseButton, useModal } from '../../context/ModalContext';
 import {
   computeInboundFormSnapshot,
@@ -22,6 +23,7 @@ import {
   cleanMaterialText,
   normalizeMaterialNameLookupKey,
   buildNormalizedSearchTerms,
+  getCachedCleanLower,
   matchesSearchField,
   normKey,
   normUserKey,
@@ -174,7 +176,6 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
   const [isCatalogModalOpen, setIsCatalogModalOpen] = useState(false);
   const [catalogTargetRowIdx, setCatalogTargetRowIdx] = useState<number | null>(null);
   const [catalogSearch, setCatalogSearch] = useState('');
-  const deferredCatalogSearch = useDeferredValue(catalogSearch);
   const [catalogCategoryFilter, setCatalogCategoryFilter] = useState('all');
   const [catalogPage, setCatalogPage] = useState(1);
   const [catalogPageSize, setCatalogPageSize] = useState(50);
@@ -1631,32 +1632,37 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
     onClose();
   };
 
-  // Gợi ý nhanh từ Danh mục vật tư
+  // Gợi ý nhanh từ Danh mục vật tư (dừng sớm ở 10 kết quả)
   const quickCatalogSuggestions = useMemo(() => {
-    if (!isOpen) return [];
+    if (!isOpen || !isQuickCatalogOpen) return [];
     const searchTerms = buildNormalizedSearchTerms(quickCatalogQuery);
-    return materials
-      .filter((m) => {
-        if (!searchTerms) return true;
-        return (
-          matchesSearchField(m.code, searchTerms) ||
-          matchesSearchField(m.name, searchTerms) ||
-          matchesSearchField(m.packageNo, searchTerms) ||
-          matchesSearchField(m.packingListNo, searchTerms) ||
-          matchesSearchField(m.drawingNo, searchTerms) ||
-          matchesSearchField(m.category, searchTerms)
-        );
-      })
-      .slice(0, 10);
-  }, [isOpen, quickCatalogQuery, materials]);
+    const out: MaterialItem[] = [];
+    for (let i = 0; i < materials.length; i++) {
+      const m = materials[i];
+      const matched =
+        !searchTerms ||
+        matchesSearchField(m.code, searchTerms) ||
+        matchesSearchField(m.name, searchTerms) ||
+        matchesSearchField(m.packageNo, searchTerms) ||
+        matchesSearchField(m.packingListNo, searchTerms) ||
+        matchesSearchField(m.drawingNo, searchTerms) ||
+        matchesSearchField(m.category, searchTerms);
+      if (matched) {
+        out.push(m);
+        if (out.length >= 10) break;
+      }
+    }
+    return out;
+  }, [isOpen, isQuickCatalogOpen, quickCatalogQuery, materials]);
 
   // Danh mục lọc cho Catalog Modal Picker
   const filteredCatalogMaterials = useMemo(() => {
     if (!isCatalogModalOpen) return [];
-    const searchTerms = buildNormalizedSearchTerms(deferredCatalogSearch);
+    const searchTerms = buildNormalizedSearchTerms(catalogSearch);
+    const catFilterKey = catalogCategoryFilter !== 'all' ? getCachedCleanLower(catalogCategoryFilter) : '';
     return materials.filter((m) => {
-      if (catalogCategoryFilter !== 'all') {
-        if (cleanMaterialText(m.category) !== cleanMaterialText(catalogCategoryFilter)) return false;
+      if (catFilterKey && getCachedCleanLower(m.category) !== catFilterKey) {
+        return false;
       }
       if (!searchTerms) return true;
       return (
@@ -1669,7 +1675,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
         matchesSearchField(m.category, searchTerms)
       );
     });
-  }, [isCatalogModalOpen, materials, catalogCategoryFilter, deferredCatalogSearch]);
+  }, [isCatalogModalOpen, materials, catalogCategoryFilter, catalogSearch]);
 
   const pagedCatalogMaterials = useMemo(() => {
     const start = (catalogPage - 1) * catalogPageSize;
@@ -2290,12 +2296,12 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
 
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="relative">
-                      <input
+                      <SmoothInput
                         type="text"
                         data-quick-search="modal"
                         value={formItemSearch}
-                        onChange={(e) => {
-                          setFormItemSearch(e.target.value);
+                        onValueChange={(val) => {
+                          setFormItemSearch(val);
                           setFormItemPage(1);
                         }}
                         placeholder="Lọc dòng vật tư..."
@@ -2346,13 +2352,14 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                 <div className="relative bg-blue-50/70 p-2.5 rounded-xl border border-blue-200/80">
                   <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                     <div ref={quickCatalogInputWrapRef} className="relative flex-1">
-                      <input
+                      <SmoothInput
                         type="text"
                         data-quick-search="modal"
+                        delayMs={80}
                         value={quickCatalogQuery}
                         onFocus={() => setIsQuickCatalogOpen(true)}
-                        onChange={(e) => {
-                          setQuickCatalogQuery(e.target.value);
+                        onValueChange={(val) => {
+                          setQuickCatalogQuery(val);
                           setIsQuickCatalogOpen(true);
                         }}
                         onPaste={handleQuickCatalogPaste}
@@ -2836,12 +2843,12 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
 
             <div className="shrink-0 p-3.5 sm:p-4 border-b border-slate-100 flex flex-col sm:flex-row gap-2.5">
               <div className="relative flex-1">
-                <input
+                <SmoothInput
                   type="text"
                   data-quick-search="modal"
                   value={catalogSearch}
-                  onChange={(e) => {
-                    setCatalogSearch(e.target.value);
+                  onValueChange={(val) => {
+                    setCatalogSearch(val);
                     setCatalogPage(1);
                   }}
                   placeholder="Tìm nhanh Mã vật tư, Tên vật tư, Số kiện, Packing List, Bản vẽ..."

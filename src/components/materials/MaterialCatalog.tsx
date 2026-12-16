@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useDeferredValue, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { MaterialItem, Warehouse } from '../../types/inventory';
 import { StorageService } from '../../services/storage';
@@ -35,6 +35,7 @@ import {
 import { ConfirmDeleteModal } from '../common/ConfirmDeleteModal';
 import { ExcelImportModal } from '../common/ExcelImportModal';
 import { PaginationBar } from '../common/PaginationBar';
+import { SmoothInput } from '../common/SmoothInput';
 import { ModalGuard, ModalCloseButton } from '../../context/ModalContext';
 
 export interface MaterialCatalogProps {
@@ -46,7 +47,6 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
   const [materials, setMaterials] = useState<MaterialItem[]>([]);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
-  const deferredSearch = useDeferredValue(searchTerm);
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
@@ -335,7 +335,7 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
   }, [materials]);
 
   const filtered = useMemo(() => {
-    const searchTerms = buildNormalizedSearchTerms(deferredSearch);
+    const searchTerms = buildNormalizedSearchTerms(searchTerm);
     const filterByCat = selectedCategory !== 'all';
     if (!searchTerms && !filterByCat) return materials;
 
@@ -356,11 +356,11 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
       out.push(m);
     }
     return out;
-  }, [materials, deferredSearch, selectedCategory]);
+  }, [materials, searchTerm, selectedCategory]);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [deferredSearch, selectedCategory]);
+  }, [searchTerm, selectedCategory]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
@@ -517,11 +517,11 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
       {/* Search and filters */}
       <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-sm flex flex-col sm:flex-row sm:items-center gap-3 min-w-0 max-w-full overflow-hidden">
         <div className="relative flex-1 w-full min-w-0">
-          <input
+          <SmoothInput
             type="text"
             data-quick-search="primary"
             value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
+            onValueChange={setSearchTerm}
             placeholder="Tìm theo mã VT, tên thiết bị, Package No., Bản vẽ, NSX, NCC..."
             className="w-full pl-9 pr-16 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-sm focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none min-h-[42px]"
           />

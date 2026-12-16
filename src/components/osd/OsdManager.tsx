@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useDeferredValue, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { 
   OsdReceipt, 
@@ -14,12 +14,15 @@ import { FirestoreSyncService } from '../../services/firestoreSync';
 import { SyncService } from '../../services/syncService';
 import { exportToExcel, formatExcelDate, formatVoucherDateVi } from '../../services/excelService';
 import {
+  buildNormalizedSearchTerms,
   generateNextOsdVoucherCode,
   getAuthorizedWarehouses,
   isWarehouseAuthorized,
+  matchesSearchField,
   roundQty
 } from '../../utils/additiveMerge';
 import { PaginationBar } from '../common/PaginationBar';
+import { SmoothInput } from '../common/SmoothInput';
 import { ModalGuard, ModalCloseButton } from '../../context/ModalContext';
 import {
   setActivePrintFormHeader,
@@ -72,7 +75,6 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
 
   // Filter States
   const [searchTerm, setSearchTerm] = useState('');
-  const deferredSearch = useDeferredValue(searchTerm);
   const lastQuickSearchTokenRef = useRef<number>(0);
 
   useEffect(() => {
@@ -328,11 +330,11 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [deferredSearch, filterStatus, filterType, filterWarehouse, startDate, endDate, sortField, sortOrder]);
+  }, [searchTerm, filterStatus, filterType, filterWarehouse, startDate, endDate, sortField, sortOrder]);
 
   // Filtered & Sorted OSD list
   const filteredOsdList = useMemo(() => {
-    const q = deferredSearch.trim().toLowerCase();
+    const searchTerms = buildNormalizedSearchTerms(searchTerm);
     const list = authorizedOsdList.filter((osd) => {
       if (filterStatus !== 'all' && osd.status !== filterStatus) return false;
       if (filterWarehouse !== 'all' && osd.warehouseId !== filterWarehouse) return false;
@@ -345,30 +347,25 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
         if (!hasType) return false;
       }
 
-      if (q) {
-        const matchCode = osd.osdCode.toLowerCase().includes(q);
-        const matchInbound = osd.inboundReceiptCode.toLowerCase().includes(q);
-        const matchSupplier = (osd.supplier || '').toLowerCase().includes(q);
-        const matchWh = (osd.warehouseName || '').toLowerCase().includes(q);
-        const matchPl = (osd.packingListNo || '').toLowerCase().includes(q);
-        const matchShp = (osd.shipment || '').toLowerCase().includes(q);
-        const matchItems = osd.items.some(
-          (it) =>
-            it.materialCode.toLowerCase().includes(q) ||
-            it.materialName.toLowerCase().includes(q) ||
-            it.packageNo.toLowerCase().includes(q) ||
-            it.packageName.toLowerCase().includes(q) ||
-            it.defectDescription.toLowerCase().includes(q)
-        );
-        if (
-          !matchCode &&
-          !matchInbound &&
-          !matchSupplier &&
-          !matchWh &&
-          !matchPl &&
-          !matchShp &&
-          !matchItems
-        ) {
+      if (searchTerms) {
+        const matchHeader =
+          matchesSearchField(osd.osdCode, searchTerms) ||
+          matchesSearchField(osd.inboundReceiptCode, searchTerms) ||
+          matchesSearchField(osd.supplier, searchTerms) ||
+          matchesSearchField(osd.warehouseName, searchTerms) ||
+          matchesSearchField(osd.packingListNo, searchTerms) ||
+          matchesSearchField(osd.shipment, searchTerms);
+        const matchItems =
+          !matchHeader &&
+          osd.items.some(
+            (it) =>
+              matchesSearchField(it.materialCode, searchTerms) ||
+              matchesSearchField(it.materialName, searchTerms) ||
+              matchesSearchField(it.packageNo, searchTerms) ||
+              matchesSearchField(it.packageName, searchTerms) ||
+              matchesSearchField(it.defectDescription, searchTerms)
+          );
+        if (!matchHeader && !matchItems) {
           return false;
         }
       }
@@ -402,7 +399,7 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
     });
 
     return sorted;
-  }, [authorizedOsdList, deferredSearch, filterStatus, filterType, filterWarehouse, startDate, endDate, sortField, sortOrder]);
+  }, [authorizedOsdList, searchTerm, filterStatus, filterType, filterWarehouse, startDate, endDate, sortField, sortOrder]);
 
   const toggleSort = (field: OsdSortField) => {
     if (sortField === field) {
@@ -1093,11 +1090,11 @@ export const OsdManager: React.FC<OsdManagerProps> = ({ quickSearchSignal = null
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-3.5 sm:p-4 space-y-2.5">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
           <div className="md:col-span-4 relative">
-            <input
+            <SmoothInput
               type="text"
               data-quick-search="primary"
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              onValueChange={setSearchTerm}
               placeholder="Tìm Mã OSD, Phiếu nhập, NCC, Mã VT, Số kiện..."
               className="w-full pl-9 pr-14 py-2 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-xs focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none"
             />

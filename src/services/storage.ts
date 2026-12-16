@@ -21,6 +21,7 @@ import {
   cleanMaterialText,
   cleanMaterialCode,
   buildNormalizedSearchTerms,
+  getCachedCleanLower,
   matchesSearchField,
   normKey,
   normUserKey,
@@ -1571,39 +1572,39 @@ export function applyStockAttributeFilters(
       : '';
   const plQ =
     filter.packingListNo && filter.packingListNo !== 'all'
-      ? cleanMaterialText(filter.packingListNo).toLowerCase()
+      ? getCachedCleanLower(filter.packingListNo)
       : '';
   const shpQ =
     filter.shipment && filter.shipment !== 'all'
-      ? cleanMaterialText(filter.shipment).toLowerCase()
+      ? getCachedCleanLower(filter.shipment)
       : '';
   const makerQ =
     filter.manufacturer && filter.manufacturer !== 'all'
-      ? cleanMaterialText(filter.manufacturer).toLowerCase()
+      ? getCachedCleanLower(filter.manufacturer)
       : '';
   const supQ =
     filter.supplier && filter.supplier !== 'all'
-      ? cleanMaterialText(filter.supplier).toLowerCase()
+      ? getCachedCleanLower(filter.supplier)
       : '';
   const pkgNoQ =
     filter.packageNo && filter.packageNo !== 'all'
-      ? cleanMaterialText(filter.packageNo).toLowerCase()
+      ? getCachedCleanLower(filter.packageNo)
       : '';
   const pkgNameQ =
     filter.packageName && filter.packageName !== 'all'
-      ? cleanMaterialText(filter.packageName).toLowerCase()
+      ? getCachedCleanLower(filter.packageName)
       : '';
   const catQ =
     filter.category && filter.category !== 'all'
-      ? cleanMaterialText(filter.category).toLowerCase()
+      ? getCachedCleanLower(filter.category)
       : '';
   const dwgQ =
     filter.drawingNo && filter.drawingNo !== 'all'
-      ? cleanMaterialText(filter.drawingNo).toLowerCase()
+      ? getCachedCleanLower(filter.drawingNo)
       : '';
   const locQ =
     filter.storageLocation && filter.storageLocation !== 'all'
-      ? cleanMaterialText(filter.storageLocation).toLowerCase()
+      ? getCachedCleanLower(filter.storageLocation)
       : '';
   const searchTerms = buildNormalizedSearchTerms(filter.searchQuery);
 
@@ -1629,15 +1630,15 @@ export function applyStockAttributeFilters(
     const r = baseRecords[i];
     if (allowedSet && !allowedSet.has(r.warehouseId)) continue;
     if (whId && r.warehouseId !== whId) continue;
-    if (plQ && !cleanMaterialText(r.packingListNo).toLowerCase().includes(plQ)) continue;
-    if (shpQ && !cleanMaterialText(r.shipment).toLowerCase().includes(shpQ)) continue;
-    if (makerQ && !cleanMaterialText(r.manufacturer).toLowerCase().includes(makerQ)) continue;
-    if (supQ && !cleanMaterialText(r.supplier).toLowerCase().includes(supQ)) continue;
-    if (pkgNoQ && !cleanMaterialText(r.packageNo).toLowerCase().includes(pkgNoQ)) continue;
-    if (pkgNameQ && !cleanMaterialText(r.packageName).toLowerCase().includes(pkgNameQ)) continue;
-    if (catQ && !cleanMaterialText(r.category).toLowerCase().includes(catQ)) continue;
-    if (dwgQ && !cleanMaterialText(r.drawingNo).toLowerCase().includes(dwgQ)) continue;
-    if (locQ && !cleanMaterialText(r.storageLocation).toLowerCase().includes(locQ)) continue;
+    if (plQ && !getCachedCleanLower(r.packingListNo).includes(plQ)) continue;
+    if (shpQ && !getCachedCleanLower(r.shipment).includes(shpQ)) continue;
+    if (makerQ && !getCachedCleanLower(r.manufacturer).includes(makerQ)) continue;
+    if (supQ && !getCachedCleanLower(r.supplier).includes(supQ)) continue;
+    if (pkgNoQ && !getCachedCleanLower(r.packageNo).includes(pkgNoQ)) continue;
+    if (pkgNameQ && !getCachedCleanLower(r.packageName).includes(pkgNameQ)) continue;
+    if (catQ && !getCachedCleanLower(r.category).includes(catQ)) continue;
+    if (dwgQ && !getCachedCleanLower(r.drawingNo).includes(dwgQ)) continue;
+    if (locQ && !getCachedCleanLower(r.storageLocation).includes(locQ)) continue;
     if (searchTerms) {
       const hit =
         matchesSearchField(r.materialName, searchTerms) ||

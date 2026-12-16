@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { ModalGuard, ModalCloseButton } from '../../context/ModalContext';
 import { PaginationBar } from '../common/PaginationBar';
+import { SmoothInput } from '../common/SmoothInput';
 import {
   type MgmerRecord,
   type MgmerItemDetail,
@@ -21,7 +22,11 @@ import {
   MGMER_DEFAULT_SIGNER_PTSC_LP,
   MGMER_DEFAULT_SIGNER_OWNER
 } from '../../utils/mgmerGenerator';
-import { roundQty } from '../../utils/additiveMerge';
+import {
+  buildNormalizedSearchTerms,
+  matchesSearchField,
+  roundQty
+} from '../../utils/additiveMerge';
 
 interface MgmerEditModalProps {
   isOpen: boolean;
@@ -103,19 +108,19 @@ export const MgmerEditModal: React.FC<MgmerEditModalProps> = ({
   }, [isOpen, record]);
 
   const indexedItems = useMemo(() => {
-    const q = itemSearch.trim().toLowerCase();
+    const searchTerms = buildNormalizedSearchTerms(itemSearch);
     const out: Array<{ item: MgmerItemDetail; realIdx: number }> = [];
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
-      if (q) {
+      if (searchTerms) {
         const hit =
-          it.drawingNo.toLowerCase().includes(q) ||
-          it.materialCode.toLowerCase().includes(q) ||
-          it.materialName.toLowerCase().includes(q) ||
-          it.packageNo.toLowerCase().includes(q) ||
-          it.unit.toLowerCase().includes(q) ||
-          it.quality.toLowerCase().includes(q) ||
-          it.remark.toLowerCase().includes(q);
+          matchesSearchField(it.drawingNo, searchTerms) ||
+          matchesSearchField(it.materialCode, searchTerms) ||
+          matchesSearchField(it.materialName, searchTerms) ||
+          matchesSearchField(it.packageNo, searchTerms) ||
+          matchesSearchField(it.unit, searchTerms) ||
+          matchesSearchField(it.quality, searchTerms) ||
+          matchesSearchField(it.remark, searchTerms);
         if (!hit) continue;
       }
       out.push({ item: it, realIdx: i });
@@ -485,11 +490,12 @@ export const MgmerEditModal: React.FC<MgmerEditModalProps> = ({
 
               <div className="flex flex-wrap items-center gap-2">
                 <div className="relative w-full sm:w-72">
-                  <input
+                  <SmoothInput
                     type="text"
+                    data-quick-search="modal"
                     value={itemSearch}
-                    onChange={(e) => {
-                      setItemSearch(e.target.value);
+                    onValueChange={(val) => {
+                      setItemSearch(val);
                       setItemPage(1);
                     }}
                     placeholder="Lọc nhanh Bản vẽ, Mã VT, Diễn giải, Kiện..."

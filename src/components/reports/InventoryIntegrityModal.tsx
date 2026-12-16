@@ -29,6 +29,7 @@ import {
 } from '../../utils/inventoryIntegrity';
 import { getCurrentUserIdentifier } from '../../utils/voucherAudit';
 import { PaginationBar } from '../common/PaginationBar';
+import { SmoothInput } from '../common/SmoothInput';
 
 interface InventoryIntegrityModalProps {
   isOpen: boolean;
@@ -972,10 +973,14 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
 
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                 <div className="relative flex-1">
-                  <input
+                  <SmoothInput
                     type="text"
+                    data-quick-search="modal"
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onValueChange={(val) => {
+                      setSearchQuery(val);
+                      setCurrentPage(1);
+                    }}
                     placeholder="Tìm mã VT, tên vật tư, PL, kiện, kho..."
                     className="w-full pl-8 pr-3 py-2 sm:py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-xs focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none"
                   />

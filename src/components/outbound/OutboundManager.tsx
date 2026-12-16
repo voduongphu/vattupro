@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useDeferredValue, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import {
   OutboundReceipt,
@@ -12,6 +12,7 @@ import { ExcelImportModal } from '../common/ExcelImportModal';
 import { ReceiptPrintModal } from '../common/ReceiptPrintModal';
 import { ConfirmDeleteModal } from '../common/ConfirmDeleteModal';
 import { PaginationBar } from '../common/PaginationBar';
+import { SmoothInput } from '../common/SmoothInput';
 import { ModalGuard, ModalCloseButton } from '../../context/ModalContext';
 import { OutboundFormModal } from './OutboundFormModal';
 import {
@@ -114,7 +115,6 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
 
   // Search & Filter
   const [searchTerm, setSearchTerm] = useState('');
-  const deferredSearch = useDeferredValue(searchTerm);
   const [filterWarehouse, setFilterWarehouse] = useState('all');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -132,7 +132,6 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
   const [selectedReceiptForPrint, setSelectedReceiptForPrint] = useState<OutboundReceipt | null>(null);
   const [viewingReceipt, setViewingReceipt] = useState<OutboundReceipt | null>(null);
   const [detailSearch, setDetailSearch] = useState('');
-  const deferredDetailSearch = useDeferredValue(detailSearch);
   const [detailPage, setDetailPage] = useState(1);
   const [detailPageSize, setDetailPageSize] = useState(100);
 
@@ -184,7 +183,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [deferredSearch, filterWarehouse, startDate, endDate, sortField, sortOrder]);
+  }, [searchTerm, filterWarehouse, startDate, endDate, sortField, sortOrder]);
 
   // Đồng bộ làm sạch danh sách checkbox nếu có phiếu xuất vừa bị xóa hoặc đổi quyền user
   useEffect(() => {
@@ -678,7 +677,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
 
   // Lọc phiếu xuất tối ưu O(N) — đồng bộ chuẩn hóa tìm kiếm với Báo cáo Nhập - Xuất - Tồn
   const filteredReceipts = useMemo(() => {
-    const searchTerms = buildNormalizedSearchTerms(deferredSearch);
+    const searchTerms = buildNormalizedSearchTerms(searchTerm);
     const checkWh = filterWarehouse !== 'all';
 
     const filtered =
@@ -764,7 +763,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
     });
 
     return sorted;
-  }, [authorizedReceipts, deferredSearch, filterWarehouse, startDate, endDate, sortField, sortOrder]);
+  }, [authorizedReceipts, searchTerm, filterWarehouse, startDate, endDate, sortField, sortOrder]);
 
   const totalPages = Math.max(1, Math.ceil(filteredReceipts.length / pageSize));
   const safeCurrentPage = Math.min(currentPage, totalPages);
@@ -892,7 +891,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
   // Chi tiết phiếu xuất phân trang
   const filteredDetailItems = useMemo(() => {
     if (!viewingReceipt) return [];
-    const searchTerms = buildNormalizedSearchTerms(deferredDetailSearch);
+    const searchTerms = buildNormalizedSearchTerms(detailSearch);
     if (!searchTerms) return viewingReceipt.items;
     return viewingReceipt.items.filter(
       (it) =>
@@ -908,7 +907,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
         matchesSearchField(it.manufacturer, searchTerms) ||
         matchesSearchField(it.supplier, searchTerms)
     );
-  }, [viewingReceipt, deferredDetailSearch]);
+  }, [viewingReceipt, detailSearch]);
 
   const pagedDetailItems = useMemo(() => {
     const start = (detailPage - 1) * detailPageSize;
@@ -1122,11 +1121,11 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-3.5 sm:p-4">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
           <div className="md:col-span-5 relative">
-            <input
+            <SmoothInput
               type="text"
               data-quick-search="primary"
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              onValueChange={setSearchTerm}
               placeholder="Tìm Số phiếu (PXK...), Người nhận, Đơn vị, Số PYC/PĐX, Mã lô, Bản vẽ, Mã/Tên VT..."
               className="w-full pl-9 pr-14 py-2 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-xs focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none"
             />
@@ -1698,12 +1697,12 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
               </div>
 
               <div className="relative">
-                <input
+                <SmoothInput
                   type="text"
                   data-quick-search="modal"
                   value={detailSearch}
-                  onChange={(e) => {
-                    setDetailSearch(e.target.value);
+                  onValueChange={(val) => {
+                    setDetailSearch(val);
                     setDetailPage(1);
                   }}
                   placeholder="Tìm nhanh Mã vật tư, Tên vật tư, Số kiện, Mã lô, Bản vẽ trong phiếu xuất..."
@@ -1791,7 +1790,7 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
                       <tr>
                         <td></td>
                         <td className="p-2.5 text-center uppercase whitespace-nowrap">
-                          {deferredDetailSearch.trim() ? 'TỔNG CỘNG (LỌC)' : 'TỔNG CỘNG'}
+                          {detailSearch.trim() ? 'TỔNG CỘNG (LỌC)' : 'TỔNG CỘNG'}
                         </td>
                         <td></td>
                         <td></td>

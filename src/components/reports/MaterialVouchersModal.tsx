@@ -1,4 +1,4 @@
-import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -22,7 +22,11 @@ import {
 } from '../../types/inventory';
 import { StorageService } from '../../services/storage';
 import { formatVoucherDateVi } from '../../services/excelService';
-import { roundQty } from '../../utils/additiveMerge';
+import {
+  buildNormalizedSearchTerms,
+  matchesSearchField,
+  roundQty
+} from '../../utils/additiveMerge';
 import {
   buildInventoryReportTargetKey,
   findRelatedVouchersForStockRecord,
@@ -30,6 +34,7 @@ import {
   MatchedOutboundVoucher
 } from '../../utils/inventoryReportDrilldown';
 import { ModalCloseButton, ModalGuard } from '../../context/ModalContext';
+import { SmoothInput } from '../common/SmoothInput';
 import { ReceiptDetailViewModal } from '../common/ReceiptDetailViewModal';
 import { ReceiptPrintModal } from '../common/ReceiptPrintModal';
 import { InboundFormModal } from '../inbound/InboundFormModal';
@@ -90,7 +95,6 @@ export const MaterialVouchersModal: React.FC<MaterialVouchersModalProps> = ({
   onClose
 }) => {
   const [voucherSearch, setVoucherSearch] = useState('');
-  const deferredSearch = useDeferredValue(voucherSearch);
   const [localRefreshTick, setLocalRefreshTick] = useState(0);
 
   const [viewingInbound, setViewingInbound] = useState<InboundReceipt | null>(null);
@@ -202,52 +206,52 @@ export const MaterialVouchersModal: React.FC<MaterialVouchersModalProps> = ({
   ]);
 
   const filteredInbounds = useMemo(() => {
-    const q = deferredSearch.trim().toLowerCase();
-    if (!q) return drilldown.inboundVouchers;
+    const searchTerms = buildNormalizedSearchTerms(voucherSearch);
+    if (!searchTerms) return drilldown.inboundVouchers;
     return drilldown.inboundVouchers.filter((entry) => {
       const r = entry.receipt;
       if (
-        (r.receiptCode || '').toLowerCase().includes(q) ||
-        (r.warehouseName || '').toLowerCase().includes(q) ||
-        (r.delivererName || '').toLowerCase().includes(q) ||
-        (r.supplier || '').toLowerCase().includes(q) ||
-        (r.contractNo || '').toLowerCase().includes(q) ||
-        (r.requestNo || '').toLowerCase().includes(q) ||
-        (r.notes || '').toLowerCase().includes(q)
+        matchesSearchField(r.receiptCode, searchTerms) ||
+        matchesSearchField(r.warehouseName, searchTerms) ||
+        matchesSearchField(r.delivererName, searchTerms) ||
+        matchesSearchField(r.supplier, searchTerms) ||
+        matchesSearchField(r.contractNo, searchTerms) ||
+        matchesSearchField(r.requestNo, searchTerms) ||
+        matchesSearchField(r.notes, searchTerms)
       ) {
         return true;
       }
       return entry.matchedItems.some(
         (it) =>
-          (it.batchCode || '').toLowerCase().includes(q) ||
-          (it.storageLocation || '').toLowerCase().includes(q) ||
-          (it.packageNo || '').toLowerCase().includes(q)
+          matchesSearchField(it.batchCode, searchTerms) ||
+          matchesSearchField(it.storageLocation, searchTerms) ||
+          matchesSearchField(it.packageNo, searchTerms)
       );
     });
-  }, [drilldown.inboundVouchers, deferredSearch]);
+  }, [drilldown.inboundVouchers, voucherSearch]);
 
   const filteredOutbounds = useMemo(() => {
-    const q = deferredSearch.trim().toLowerCase();
-    if (!q) return drilldown.outboundVouchers;
+    const searchTerms = buildNormalizedSearchTerms(voucherSearch);
+    if (!searchTerms) return drilldown.outboundVouchers;
     return drilldown.outboundVouchers.filter((entry) => {
       const r = entry.receipt;
       if (
-        (r.issueCode || '').toLowerCase().includes(q) ||
-        (r.warehouseName || '').toLowerCase().includes(q) ||
-        (r.recipientName || '').toLowerCase().includes(q) ||
-        (r.recipientDepartment || '').toLowerCase().includes(q) ||
-        (r.requestNo || '').toLowerCase().includes(q) ||
-        (r.notes || '').toLowerCase().includes(q)
+        matchesSearchField(r.issueCode, searchTerms) ||
+        matchesSearchField(r.warehouseName, searchTerms) ||
+        matchesSearchField(r.recipientName, searchTerms) ||
+        matchesSearchField(r.recipientDepartment, searchTerms) ||
+        matchesSearchField(r.requestNo, searchTerms) ||
+        matchesSearchField(r.notes, searchTerms)
       ) {
         return true;
       }
       return entry.matchedItems.some(
         (it) =>
-          (it.batchCode || '').toLowerCase().includes(q) ||
-          (it.packageNo || '').toLowerCase().includes(q)
+          matchesSearchField(it.batchCode, searchTerms) ||
+          matchesSearchField(it.packageNo, searchTerms)
       );
     });
-  }, [drilldown.outboundVouchers, deferredSearch]);
+  }, [drilldown.outboundVouchers, voucherSearch]);
 
   if (!isOpen || !targetRecord) return null;
 
@@ -411,11 +415,11 @@ export const MaterialVouchersModal: React.FC<MaterialVouchersModalProps> = ({
             </div>
 
             <div className="relative xl:w-80 shrink-0">
-              <input
+              <SmoothInput
                 type="text"
                 data-quick-search="modal"
                 value={voucherSearch}
-                onChange={(e) => setVoucherSearch(e.target.value)}
+                onValueChange={setVoucherSearch}
                 placeholder="Lọc số phiếu, người giao/nhận, kho, PYC..."
                 className="w-full pl-9 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-base sm:text-xs focus:ring-2 focus:ring-blue-500 outline-none"
               />

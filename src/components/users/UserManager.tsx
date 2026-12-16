@@ -22,14 +22,17 @@ import {
 } from 'lucide-react';
 import { ConfirmDeleteModal } from '../common/ConfirmDeleteModal';
 import { PaginationBar } from '../common/PaginationBar';
+import { SmoothInput } from '../common/SmoothInput';
 import { LoginHistoryModal } from './LoginHistoryModal';
 import { ModalGuard, ModalCloseButton } from '../../context/ModalContext';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
+  buildNormalizedSearchTerms,
   computeEmailAuthDigest,
   deriveWarehouseAbbrev,
   isBootstrappedAdminUser,
   isUserAdmin,
+  matchesSearchField,
   normalizeAllowedWarehouseIds,
   normUserKey
 } from '../../utils/additiveMerge';
@@ -318,20 +321,19 @@ export const UserManager: React.FC = () => {
         );
       });
 
-  const normalizedSearch = searchTerm.normalize('NFC').toLowerCase();
-  const filteredUsers = useMemo(
-    () =>
-      visibleUsers.filter((u) => {
-        const matchesSearch =
-          u.fullName.normalize('NFC').toLowerCase().includes(normalizedSearch) ||
-          (u.email && u.email.toLowerCase().includes(normalizedSearch)) ||
-          u.username.normalize('NFC').toLowerCase().includes(normalizedSearch) ||
-          (u.department && u.department.normalize('NFC').toLowerCase().includes(normalizedSearch));
-        const matchesRole = selectedRole === 'all' || u.role === selectedRole;
-        return matchesSearch && matchesRole;
-      }),
-    [visibleUsers, normalizedSearch, selectedRole]
-  );
+  const filteredUsers = useMemo(() => {
+    const searchTerms = buildNormalizedSearchTerms(searchTerm);
+    return visibleUsers.filter((u) => {
+      const matchesSearch =
+        !searchTerms ||
+        matchesSearchField(u.fullName, searchTerms) ||
+        matchesSearchField(u.email, searchTerms) ||
+        matchesSearchField(u.username, searchTerms) ||
+        matchesSearchField(u.department, searchTerms);
+      const matchesRole = selectedRole === 'all' || u.role === selectedRole;
+      return matchesSearch && matchesRole;
+    });
+  }, [visibleUsers, searchTerm, selectedRole]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -497,11 +499,11 @@ export const UserManager: React.FC = () => {
       {/* Filters & Search */}
       <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-sm flex flex-col sm:flex-row sm:items-center gap-3 min-w-0 max-w-full overflow-hidden">
         <div className="relative flex-1 w-full min-w-0">
-          <input
+          <SmoothInput
             type="text"
             data-quick-search="primary"
             value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
+            onValueChange={setSearchTerm}
             placeholder="Tìm theo Email Google, họ tên, phòng ban..."
             className="w-full pl-9 pr-16 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-sm focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none min-h-[42px]"
           />

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useMemo, useDeferredValue, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -10,6 +10,7 @@ import {
 } from '../../types/inventory';
 import { StorageService } from '../../services/storage';
 import { PaginationBar } from '../common/PaginationBar';
+import { SmoothInput } from '../common/SmoothInput';
 import { ModalGuard, ModalCloseButton, useModal } from '../../context/ModalContext';
 import {
   computeOutboundFormSnapshot,
@@ -232,7 +233,6 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
   // Hộp thoại chọn từ tồn kho (lazy-loaded & phân trang)
   const [isPickStockOpen, setIsPickStockOpen] = useState(false);
   const [stockSearch, setStockSearch] = useState('');
-  const deferredStockSearch = useDeferredValue(stockSearch);
   const [stockPickerWarehouseFilter, setStockPickerWarehouseFilter] = useState<string>('all');
   const [stockPage, setStockPage] = useState(1);
   const [stockPageSize, setStockPageSize] = useState(50);
@@ -1672,7 +1672,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
   // Tồn kho lọc cho modal chọn vật tư xuất
   const availableStockForPicker = useMemo(() => {
     if (!isPickStockOpen) return [];
-    const searchTerms = buildNormalizedSearchTerms(deferredStockSearch);
+    const searchTerms = buildNormalizedSearchTerms(stockSearch);
     return stockRecords.filter((st) => {
       if (stockPickerWarehouseFilter !== 'all' && st.warehouseId !== stockPickerWarehouseFilter) {
         return false;
@@ -1692,11 +1692,11 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       }
       return true;
     });
-  }, [isPickStockOpen, stockRecords, stockPickerWarehouseFilter, deferredStockSearch]);
+  }, [isPickStockOpen, stockRecords, stockPickerWarehouseFilter, stockSearch]);
 
-  // Danh sách gợi ý tồn kho khả dụng cho Quick Combobox trên Form lập phiếu xuất
+  // Danh sách gợi ý tồn kho khả dụng cho Quick Combobox trên Form lập phiếu xuất (dừng sớm ở 10 kết quả)
   const quickStockSuggestions = useMemo(() => {
-    if (!isOpen) return [];
+    if (!isOpen || !isQuickStockOpen) return [];
     const searchTerms = buildNormalizedSearchTerms(quickStockQuery);
     const records =
       stockRecords.length > 0
@@ -1704,26 +1704,30 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
         : StorageService.calculateInventoryRecords(
             isAdmin ? undefined : { allowedWarehouseIds }
           );
-    return records
-      .filter((st) => {
-        if (!isAdmin && !isWarehouseAuthorized(st.warehouseId, st.warehouseName, warehouses, currentUser)) {
-          return false;
-        }
-        if (selectedWarehouseId && st.warehouseId !== selectedWarehouseId) return false;
-        if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) return false;
-        if (!searchTerms) return true;
-        return (
-          matchesSearchField(st.materialCode, searchTerms) ||
-          matchesSearchField(st.materialName, searchTerms) ||
-          matchesSearchField(st.packageNo, searchTerms) ||
-          matchesSearchField(st.packingListNo, searchTerms) ||
-          matchesSearchField(st.shipment, searchTerms) ||
-          matchesSearchField(st.drawingNo, searchTerms) ||
-          matchesSearchField(st.storageLocation, searchTerms)
-        );
-      })
-      .slice(0, 10);
-  }, [isOpen, quickStockQuery, stockRecords, selectedWarehouseId, isAdmin, allowedWarehouseIds, warehouses, currentUser]);
+    const out: InventoryStockRecord[] = [];
+    for (let i = 0; i < records.length; i++) {
+      const st = records[i];
+      if (!isAdmin && !isWarehouseAuthorized(st.warehouseId, st.warehouseName, warehouses, currentUser)) {
+        continue;
+      }
+      if (selectedWarehouseId && st.warehouseId !== selectedWarehouseId) continue;
+      if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) continue;
+      const matched =
+        !searchTerms ||
+        matchesSearchField(st.materialCode, searchTerms) ||
+        matchesSearchField(st.materialName, searchTerms) ||
+        matchesSearchField(st.packageNo, searchTerms) ||
+        matchesSearchField(st.packingListNo, searchTerms) ||
+        matchesSearchField(st.shipment, searchTerms) ||
+        matchesSearchField(st.drawingNo, searchTerms) ||
+        matchesSearchField(st.storageLocation, searchTerms);
+      if (matched) {
+        out.push(st);
+        if (out.length >= 10) break;
+      }
+    }
+    return out;
+  }, [isOpen, isQuickStockOpen, quickStockQuery, stockRecords, selectedWarehouseId, isAdmin, allowedWarehouseIds, warehouses, currentUser]);
 
   const pagedStockForPicker = useMemo(() => {
     const start = (stockPage - 1) * stockPageSize;
@@ -2126,12 +2130,12 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="relative">
-                      <input
+                      <SmoothInput
                         type="text"
                         data-quick-search="modal"
                         value={formItemSearch}
-                        onChange={(e) => {
-                          setFormItemSearch(e.target.value);
+                        onValueChange={(val) => {
+                          setFormItemSearch(val);
                           setFormItemPage(1);
                         }}
                         placeholder="Lọc dòng vật tư..."
@@ -2180,13 +2184,14 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                 <div className="relative bg-blue-50/70 p-2.5 rounded-xl border border-blue-200/80">
                   <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                     <div ref={quickStockInputWrapRef} className="relative flex-1">
-                      <input
+                      <SmoothInput
                         type="text"
                         data-quick-search="modal"
+                        delayMs={80}
                         value={quickStockQuery}
                         onFocus={() => setIsQuickStockOpen(true)}
-                        onChange={(e) => {
-                          setQuickStockQuery(e.target.value);
+                        onValueChange={(val) => {
+                          setQuickStockQuery(val);
                           setIsQuickStockOpen(true);
                         }}
                         onPaste={handleQuickStockPaste}
@@ -2961,12 +2966,12 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
 
             <div className="shrink-0 p-3.5 sm:p-4 border-b border-slate-100 flex flex-col sm:flex-row gap-2.5">
               <div className="relative flex-1">
-                <input
+                <SmoothInput
                   type="text"
                   data-quick-search="modal"
                   value={stockSearch}
-                  onChange={(e) => {
-                    setStockSearch(e.target.value);
+                  onValueChange={(val) => {
+                    setStockSearch(val);
                     setStockPage(1);
                   }}
                   placeholder="Gõ tìm nhanh Mã vật tư, Tên vật tư, Vị trí lưu kho/bãi, Mã lô / Số kiện, Packing List..."

@@ -32,10 +32,24 @@ export function createEmptyTombstones(): TombstoneMap {
 
 const ZERO_WIDTH_REGEX = /[\u200B-\u200D\uFEFF]/g;
 const UNICODE_DASH_REGEX = /[\u2010-\u2015\u2212]/g;
+const ASCII_PRINTABLE_REGEX = /^[\x20-\x7E]*$/;
+const SEARCH_CACHE_MAX_ENTRIES = 100000;
+
+interface CachedSearchEntry {
+  norm: string;
+  code: string;
+  folded: string | null;
+}
+
+const searchFieldCache = new Map<string, CachedSearchEntry>();
 
 export function cleanMaterialText(raw: string | undefined | null): string {
   if (!raw) return '';
-  return String(raw)
+  const str = typeof raw === 'string' ? raw : String(raw);
+  if (ASCII_PRINTABLE_REGEX.test(str)) {
+    return str.includes('  ') ? str.replace(/\s+/g, ' ').trim() : str.trim();
+  }
+  return str
     .replace(ZERO_WIDTH_REGEX, '')
     .normalize('NFC')
     .replace(/\s+/g, ' ')
@@ -43,7 +57,12 @@ export function cleanMaterialText(raw: string | undefined | null): string {
 }
 
 export function cleanMaterialCode(raw: string | undefined | null): string {
-  const cleaned = cleanMaterialText(raw);
+  if (!raw) return '';
+  const str = typeof raw === 'string' ? raw : String(raw);
+  if (ASCII_PRINTABLE_REGEX.test(str)) {
+    return str.includes('  ') ? str.replace(/\s+/g, ' ').trim() : str.trim();
+  }
+  const cleaned = cleanMaterialText(str);
   if (!cleaned) return '';
   return cleaned.replace(UNICODE_DASH_REGEX, '-');
 }
@@ -57,7 +76,12 @@ export function normUserKey(raw: string | undefined | null): string {
 }
 
 export function foldVietnameseAscii(raw: string | undefined | null): string {
-  return String(raw || '')
+  if (!raw) return '';
+  const str = typeof raw === 'string' ? raw : String(raw);
+  if (ASCII_PRINTABLE_REGEX.test(str)) {
+    return (str.includes('  ') ? str.replace(/\s+/g, ' ').trim() : str.trim()).toLowerCase();
+  }
+  return str
     .replace(ZERO_WIDTH_REGEX, '')
     .replace(UNICODE_DASH_REGEX, '-')
     .normalize('NFD')
@@ -67,6 +91,51 @@ export function foldVietnameseAscii(raw: string | undefined | null): string {
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
+}
+
+function getOrCreateCachedSearchEntry(rawStr: string): CachedSearchEntry {
+  if (rawStr.length <= 512) {
+    const cached = searchFieldCache.get(rawStr);
+    if (cached) return cached;
+  }
+
+  let entry: CachedSearchEntry;
+  if (ASCII_PRINTABLE_REGEX.test(rawStr)) {
+    const cleaned = (
+      rawStr.includes('  ') ? rawStr.replace(/\s+/g, ' ').trim() : rawStr.trim()
+    ).toLowerCase();
+    entry = {
+      norm: cleaned,
+      code: cleaned,
+      folded: cleaned
+    };
+  } else {
+    const norm = cleanMaterialText(rawStr).toLowerCase();
+    const code = norm.replace(UNICODE_DASH_REGEX, '-');
+    entry = {
+      norm,
+      code,
+      folded: null
+    };
+  }
+
+  if (rawStr.length <= 512) {
+    if (searchFieldCache.size >= SEARCH_CACHE_MAX_ENTRIES) {
+      let evicted = 0;
+      for (const k of searchFieldCache.keys()) {
+        searchFieldCache.delete(k);
+        if (++evicted >= 20000) break;
+      }
+    }
+    searchFieldCache.set(rawStr, entry);
+  }
+  return entry;
+}
+
+export function getCachedCleanLower(raw: string | undefined | null): string {
+  if (!raw) return '';
+  const rawStr = typeof raw === 'string' ? raw : String(raw);
+  return getOrCreateCachedSearchEntry(rawStr).norm;
 }
 
 export interface NormalizedSearchTerms {
@@ -89,12 +158,18 @@ export function matchesSearchField(
 ): boolean {
   if (!terms) return true;
   if (!fieldValue) return false;
-  const normText = cleanMaterialText(fieldValue).toLowerCase();
-  if (!normText) return false;
-  if (normText.includes(terms.raw)) return true;
-  const normCode = normText.replace(UNICODE_DASH_REGEX, '-');
-  if (normCode.includes(terms.code)) return true;
-  if (terms.folded && foldVietnameseAscii(normCode).includes(terms.folded)) return true;
+  const rawStr = typeof fieldValue === 'string' ? fieldValue : String(fieldValue);
+  const entry = getOrCreateCachedSearchEntry(rawStr);
+  if (!entry.norm) return false;
+  if (entry.norm.includes(terms.raw)) return true;
+  if (entry.code !== entry.norm && entry.code.includes(terms.code)) return true;
+  if (terms.code !== terms.raw && entry.code.includes(terms.code)) return true;
+  if (terms.folded) {
+    if (entry.folded === null) {
+      entry.folded = foldVietnameseAscii(entry.code);
+    }
+    if (entry.folded.includes(terms.folded)) return true;
+  }
   return false;
 }
 

@@ -12,7 +12,12 @@ import { StorageService } from '../../services/storage';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { ModalGuard, ModalCloseButton } from '../../context/ModalContext';
-import { isWarehouseAuthorized } from '../../utils/additiveMerge';
+import { useSmoothSearch } from '../../hooks/useSmoothSearch';
+import {
+  buildNormalizedSearchTerms,
+  isWarehouseAuthorized,
+  matchesSearchField
+} from '../../utils/additiveMerge';
 
 export interface QuickSearchSelection {
   tab: 'inbound' | 'outbound' | 'materials' | 'osd';
@@ -36,6 +41,7 @@ export const QuickGlobalSearchModal: React.FC<{
   const { currentUser } = useAuth();
   const { t } = useLanguage();
   const [query, setQuery] = useState('');
+  const smoothedQuery = useSmoothSearch(query, 85);
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -51,8 +57,8 @@ export const QuickGlobalSearchModal: React.FC<{
 
   const results = useMemo<QuickSearchEntry[]>(() => {
     if (!isOpen) return [];
-    const trimmed = query.trim().toLowerCase();
-    if (!trimmed) return [];
+    const searchTerms = buildNormalizedSearchTerms(smoothedQuery);
+    if (!searchTerms) return [];
 
     const matches: QuickSearchEntry[] = [];
     const maxPerSection = 6;
@@ -65,20 +71,23 @@ export const QuickGlobalSearchModal: React.FC<{
       const r = inbounds[i];
       if (!isWarehouseAuthorized(r.warehouseId, r.warehouseName, warehouses, currentUser)) continue;
       const hitHeader =
-        r.receiptCode.toLowerCase().includes(trimmed) ||
-        (r.warehouseName || '').toLowerCase().includes(trimmed) ||
-        (r.delivererName || '').toLowerCase().includes(trimmed) ||
-        (r.supplier || '').toLowerCase().includes(trimmed) ||
-        (r.contractNo || '').toLowerCase().includes(trimmed) ||
-        (r.packingListNo || '').toLowerCase().includes(trimmed);
-      const hitItem = !hitHeader && Array.isArray(r.items) && r.items.some(
-        (it) =>
-          (it.materialCode || '').toLowerCase().includes(trimmed) ||
-          (it.materialName || '').toLowerCase().includes(trimmed) ||
-          (it.batchCode || '').toLowerCase().includes(trimmed) ||
-          (it.packageNo || '').toLowerCase().includes(trimmed) ||
-          (it.drawingNo || '').toLowerCase().includes(trimmed)
-      );
+        matchesSearchField(r.receiptCode, searchTerms) ||
+        matchesSearchField(r.warehouseName, searchTerms) ||
+        matchesSearchField(r.delivererName, searchTerms) ||
+        matchesSearchField(r.supplier, searchTerms) ||
+        matchesSearchField(r.contractNo, searchTerms) ||
+        matchesSearchField(r.packingListNo, searchTerms);
+      const hitItem =
+        !hitHeader &&
+        Array.isArray(r.items) &&
+        r.items.some(
+          (it) =>
+            matchesSearchField(it.materialCode, searchTerms) ||
+            matchesSearchField(it.materialName, searchTerms) ||
+            matchesSearchField(it.batchCode, searchTerms) ||
+            matchesSearchField(it.packageNo, searchTerms) ||
+            matchesSearchField(it.drawingNo, searchTerms)
+        );
       if (hitHeader || hitItem) {
         matches.push({
           id: `in-${r.id}`,
@@ -99,19 +108,22 @@ export const QuickGlobalSearchModal: React.FC<{
       const r = outbounds[i];
       if (!isWarehouseAuthorized(r.warehouseId, r.warehouseName, warehouses, currentUser)) continue;
       const hitHeader =
-        r.issueCode.toLowerCase().includes(trimmed) ||
-        (r.warehouseName || '').toLowerCase().includes(trimmed) ||
-        (r.recipientName || '').toLowerCase().includes(trimmed) ||
-        (r.recipientDepartment || '').toLowerCase().includes(trimmed) ||
-        (r.requestNo || '').toLowerCase().includes(trimmed);
-      const hitItem = !hitHeader && Array.isArray(r.items) && r.items.some(
-        (it) =>
-          (it.materialCode || '').toLowerCase().includes(trimmed) ||
-          (it.materialName || '').toLowerCase().includes(trimmed) ||
-          (it.batchCode || '').toLowerCase().includes(trimmed) ||
-          (it.packageNo || '').toLowerCase().includes(trimmed) ||
-          (it.drawingNo || '').toLowerCase().includes(trimmed)
-      );
+        matchesSearchField(r.issueCode, searchTerms) ||
+        matchesSearchField(r.warehouseName, searchTerms) ||
+        matchesSearchField(r.recipientName, searchTerms) ||
+        matchesSearchField(r.recipientDepartment, searchTerms) ||
+        matchesSearchField(r.requestNo, searchTerms);
+      const hitItem =
+        !hitHeader &&
+        Array.isArray(r.items) &&
+        r.items.some(
+          (it) =>
+            matchesSearchField(it.materialCode, searchTerms) ||
+            matchesSearchField(it.materialName, searchTerms) ||
+            matchesSearchField(it.batchCode, searchTerms) ||
+            matchesSearchField(it.packageNo, searchTerms) ||
+            matchesSearchField(it.drawingNo, searchTerms)
+        );
       if (hitHeader || hitItem) {
         matches.push({
           id: `out-${r.id}`,
@@ -131,12 +143,12 @@ export const QuickGlobalSearchModal: React.FC<{
     for (let i = 0; i < materials.length && matCount < maxPerSection; i++) {
       const m = materials[i];
       const hit =
-        (m.code || '').toLowerCase().includes(trimmed) ||
-        (m.name || '').toLowerCase().includes(trimmed) ||
-        (m.packageNo || '').toLowerCase().includes(trimmed) ||
-        (m.drawingNo || '').toLowerCase().includes(trimmed) ||
-        (m.packingListNo || '').toLowerCase().includes(trimmed) ||
-        (m.supplier || '').toLowerCase().includes(trimmed);
+        matchesSearchField(m.code, searchTerms) ||
+        matchesSearchField(m.name, searchTerms) ||
+        matchesSearchField(m.packageNo, searchTerms) ||
+        matchesSearchField(m.drawingNo, searchTerms) ||
+        matchesSearchField(m.packingListNo, searchTerms) ||
+        matchesSearchField(m.supplier, searchTerms);
       if (hit) {
         matches.push({
           id: `mat-${m.id}`,
@@ -164,10 +176,10 @@ export const QuickGlobalSearchModal: React.FC<{
       const o = osds[i];
       if (!isWarehouseAuthorized(o.warehouseId, o.warehouseName, warehouses, currentUser)) continue;
       const hit =
-        (o.osdCode || '').toLowerCase().includes(trimmed) ||
-        (o.inboundReceiptCode || '').toLowerCase().includes(trimmed) ||
-        (o.supplier || '').toLowerCase().includes(trimmed) ||
-        (o.warehouseName || '').toLowerCase().includes(trimmed);
+        matchesSearchField(o.osdCode, searchTerms) ||
+        matchesSearchField(o.inboundReceiptCode, searchTerms) ||
+        matchesSearchField(o.supplier, searchTerms) ||
+        matchesSearchField(o.warehouseName, searchTerms);
       if (hit) {
         matches.push({
           id: `osd-${o.id}`,
@@ -182,7 +194,7 @@ export const QuickGlobalSearchModal: React.FC<{
     }
 
     return matches;
-  }, [isOpen, query, currentUser]);
+  }, [isOpen, smoothedQuery, currentUser]);
 
   useEffect(() => {
     setActiveIndex(0);

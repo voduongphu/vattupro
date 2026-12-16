@@ -603,22 +603,64 @@ export const StickyTableHeadersController: React.FC = () => {
       observedElements.add(headerEl);
     }
 
+    const nodeMayAffectStickyTable = (node: Node): boolean => {
+      if (!(node instanceof HTMLElement)) return false;
+      if (node.hasAttribute(SPACER_ATTR)) return false;
+      if (node.closest?.('[data-no-sticky-header="true"]')) return false;
+      if (
+        node.tagName === 'TABLE' ||
+        node.tagName === 'THEAD' ||
+        node.tagName === 'TBODY' ||
+        node.tagName === 'TR'
+      ) {
+        return true;
+      }
+      return Boolean(node.querySelector?.('table:not([data-no-sticky-header="true"])'));
+    };
+
     mutationObserver = new MutationObserver((mutations) => {
       if (isMutatingDom) return;
-      // Ignore pure spacer mutations (spacerRow is added/removed inside thead)
+      // Ignore pure spacer mutations, [data-no-sticky-header="true"] subtrees, and non-table UI (dropdowns/inputs/badges)
       const hasRelevantMutation = mutations.some((m) => {
-        const targetEl = m.target as HTMLElement | null;
-        if (targetEl?.hasAttribute?.(SPACER_ATTR)) return false;
+        const targetEl = m.target instanceof HTMLElement ? m.target : m.target.parentElement;
+        if (!targetEl) return false;
+        if (targetEl.hasAttribute(SPACER_ATTR)) return false;
+        if (targetEl.closest('[data-no-sticky-header="true"]')) return false;
+
         if (m.type === 'childList') {
-          const added = Array.from(m.addedNodes);
-          const removed = Array.from(m.removedNodes);
-          const onlySpacers =
-            (added.length > 0 || removed.length > 0) &&
-            added.every((n) => n instanceof HTMLElement && n.hasAttribute(SPACER_ATTR)) &&
-            removed.every((n) => n instanceof HTMLElement && n.hasAttribute(SPACER_ATTR));
-          if (onlySpacers) return false;
+          const added = m.addedNodes;
+          const removed = m.removedNodes;
+          let onlySpacers = added.length > 0 || removed.length > 0;
+          if (onlySpacers) {
+            for (let i = 0; i < added.length; i++) {
+              const n = added[i];
+              if (!(n instanceof HTMLElement) || !n.hasAttribute(SPACER_ATTR)) {
+                onlySpacers = false;
+                break;
+              }
+            }
+            if (onlySpacers) {
+              for (let i = 0; i < removed.length; i++) {
+                const n = removed[i];
+                if (!(n instanceof HTMLElement) || !n.hasAttribute(SPACER_ATTR)) {
+                  onlySpacers = false;
+                  break;
+                }
+              }
+            }
+            if (onlySpacers) return false;
+          }
+
+          if (targetEl.closest('table')) return true;
+          for (let i = 0; i < added.length; i++) {
+            if (nodeMayAffectStickyTable(added[i])) return true;
+          }
+          for (let i = 0; i < removed.length; i++) {
+            if (nodeMayAffectStickyTable(removed[i])) return true;
+          }
+          return false;
         }
-        return true;
+        return Boolean(targetEl.closest('table'));
       });
       if (hasRelevantMutation) {
         scheduleSync(true);

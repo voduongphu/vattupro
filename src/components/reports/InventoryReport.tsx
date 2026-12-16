@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useMemo, useDeferredValue } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { InventoryStockRecord, StockFilterParams, Warehouse } from '../../types/inventory';
 import { StorageService } from '../../services/storage';
 import { exportToExcel } from '../../services/excelService';
 import { getAuthorizedWarehouses, roundQty } from '../../utils/additiveMerge';
 import { PaginationBar } from '../common/PaginationBar';
+import { SmoothInput } from '../common/SmoothInput';
 import { InventoryReportPrintModal } from './InventoryReportPrintModal';
 import { InventoryIntegrityModal } from './InventoryIntegrityModal';
 import { MaterialVouchersModal } from './MaterialVouchersModal';
@@ -43,17 +44,6 @@ export const InventoryReport: React.FC = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
 
-  // Deferred text inputs so typing remains 60fps even with 100,000+ stock records
-  const defPackingListNo = useDeferredValue(packingListNo);
-  const defShipment = useDeferredValue(shipment);
-  const defManufacturer = useDeferredValue(manufacturer);
-  const defSupplier = useDeferredValue(supplier);
-  const defPackageNo = useDeferredValue(packageNo);
-  const defCategory = useDeferredValue(category);
-  const defDrawingNo = useDeferredValue(drawingNo);
-  const defStorageLocation = useDeferredValue(storageLocation);
-  const defSearchQuery = useDeferredValue(searchQuery);
-
   const [syncTick, setSyncTick] = useState(0);
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
   const [isIntegrityModalOpen, setIsIntegrityModalOpen] = useState(false);
@@ -88,30 +78,30 @@ export const InventoryReport: React.FC = () => {
     () => ({
       warehouseId: warehouseId === 'all' ? undefined : warehouseId,
       allowedWarehouseIds,
-      packingListNo: defPackingListNo || undefined,
-      shipment: defShipment || undefined,
-      manufacturer: defManufacturer || undefined,
-      supplier: defSupplier || undefined,
-      packageNo: defPackageNo || undefined,
-      category: defCategory || undefined,
-      drawingNo: defDrawingNo || undefined,
-      storageLocation: defStorageLocation || undefined,
-      searchQuery: defSearchQuery || undefined,
+      packingListNo: packingListNo || undefined,
+      shipment: shipment || undefined,
+      manufacturer: manufacturer || undefined,
+      supplier: supplier || undefined,
+      packageNo: packageNo || undefined,
+      category: category || undefined,
+      drawingNo: drawingNo || undefined,
+      storageLocation: storageLocation || undefined,
+      searchQuery: searchQuery || undefined,
       startDate: startDate || undefined,
       endDate: endDate || undefined
     }),
     [
       warehouseId,
       allowedWarehouseIds,
-      defPackingListNo,
-      defShipment,
-      defManufacturer,
-      defSupplier,
-      defPackageNo,
-      defCategory,
-      defDrawingNo,
-      defStorageLocation,
-      defSearchQuery,
+      packingListNo,
+      shipment,
+      manufacturer,
+      supplier,
+      packageNo,
+      category,
+      drawingNo,
+      storageLocation,
+      searchQuery,
       startDate,
       endDate
     ]
@@ -369,11 +359,11 @@ export const InventoryReport: React.FC = () => {
 
         {/* Search bar */}
         <div className="relative">
-          <input
+          <SmoothInput
             type="text"
             data-quick-search="primary"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onValueChange={setSearchQuery}
             placeholder="Tìm kiếm tổng hợp (mã vật tư, Package No., vị trí lưu kho/bãi, hạng mục, bản vẽ, packing list, shipment...)"
             className="w-full pl-9 pr-16 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-xs focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none min-h-[42px] sm:min-h-0"
           />
@@ -405,10 +395,10 @@ export const InventoryReport: React.FC = () => {
           {/* Packing List */}
           <div>
             <label className="block text-[11px] font-semibold text-slate-600 uppercase mb-1">Số Packing List</label>
-            <input
+            <SmoothInput
               type="text"
               value={packingListNo}
-              onChange={(e) => setPackingListNo(e.target.value)}
+              onValueChange={setPackingListNo}
               placeholder="VD: PL-2026..."
               list="pl-list"
               className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-mono outline-none"
@@ -421,10 +411,10 @@ export const InventoryReport: React.FC = () => {
           {/* Shipment */}
           <div>
             <label className="block text-[11px] font-semibold text-slate-600 uppercase mb-1">Shipment / Vận đơn</label>
-            <input
+            <SmoothInput
               type="text"
               value={shipment}
-              onChange={(e) => setShipment(e.target.value)}
+              onValueChange={setShipment}
               placeholder="VD: SHP-PACIFIC..."
               list="shipment-list"
               className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-mono outline-none"
@@ -437,10 +427,10 @@ export const InventoryReport: React.FC = () => {
           {/* Hạng mục */}
           <div>
             <label className="block text-[11px] font-semibold text-slate-600 uppercase mb-1">Hạng mục dự án</label>
-            <input
+            <SmoothInput
               type="text"
               value={category}
-              onChange={(e) => setCategory(e.target.value)}
+              onValueChange={setCategory}
               placeholder="Đường ống, Kết cấu..."
               list="cat-list"
               className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg outline-none"
@@ -453,10 +443,10 @@ export const InventoryReport: React.FC = () => {
           {/* Bản vẽ */}
           <div>
             <label className="block text-[11px] font-semibold text-slate-600 uppercase mb-1">Bản vẽ (DWG No)</label>
-            <input
+            <SmoothInput
               type="text"
               value={drawingNo}
-              onChange={(e) => setDrawingNo(e.target.value)}
+              onValueChange={setDrawingNo}
               placeholder="DWG-PID..."
               list="dwg-list"
               className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-mono outline-none"
@@ -469,10 +459,10 @@ export const InventoryReport: React.FC = () => {
           {/* PACKAGE No. (Số kiện) */}
           <div>
             <label className="block text-[11px] font-semibold text-slate-600 mb-1">PACKAGE No. (Số kiện)</label>
-            <input
+            <SmoothInput
               type="text"
               value={packageNo}
-              onChange={(e) => setPackageNo(e.target.value)}
+              onValueChange={setPackageNo}
               placeholder="PKG-01..."
               className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-mono outline-none"
             />
@@ -481,10 +471,10 @@ export const InventoryReport: React.FC = () => {
           {/* Nhà sản xuất */}
           <div>
             <label className="block text-[11px] font-semibold text-slate-600 uppercase mb-1">Nhà sản xuất</label>
-            <input
+            <SmoothInput
               type="text"
               value={manufacturer}
-              onChange={(e) => setManufacturer(e.target.value)}
+              onValueChange={setManufacturer}
               placeholder="Siemens, Kitz..."
               list="maker-list"
               className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg outline-none"
@@ -497,10 +487,10 @@ export const InventoryReport: React.FC = () => {
           {/* Nhà cung cấp */}
           <div>
             <label className="block text-[11px] font-semibold text-slate-600 uppercase mb-1">Nhà cung cấp</label>
-            <input
+            <SmoothInput
               type="text"
               value={supplier}
-              onChange={(e) => setSupplier(e.target.value)}
+              onValueChange={setSupplier}
               placeholder="Hòa Phát, Petro..."
               list="sup-list"
               className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg outline-none"
@@ -513,10 +503,10 @@ export const InventoryReport: React.FC = () => {
           {/* Vị trí lưu kho/bãi */}
           <div className="lg:col-span-2">
             <label className="block text-[11px] font-semibold text-emerald-700 uppercase mb-1">Vị trí lưu kho/bãi</label>
-            <input
+            <SmoothInput
               type="text"
               value={storageLocation}
-              onChange={(e) => setStorageLocation(e.target.value)}
+              onValueChange={setStorageLocation}
               placeholder="Bãi A, Kệ B2..."
               list="loc-list"
               className="w-full px-2.5 py-1.5 bg-emerald-50/40 border border-emerald-200 rounded-lg outline-none focus:border-emerald-500"
@@ -628,9 +618,9 @@ export const InventoryReport: React.FC = () => {
             <div className="font-bold text-slate-900 text-sm">
               Bảng Chi Tiết Nhập - Xuất - Tồn Sau Gộp ({records.length.toLocaleString('vi-VN')} vật tư gộp)
             </div>
-            {defDrawingNo.trim() && (
+            {drawingNo.trim() && (
               <span className="px-2.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-semibold font-mono">
-                {`Bản vẽ "${defDrawingNo.trim()}": ${records.length.toLocaleString('vi-VN')} vật tư`}
+                {`Bản vẽ "${drawingNo.trim()}": ${records.length.toLocaleString('vi-VN')} vật tư`}
               </span>
             )}
           </div>

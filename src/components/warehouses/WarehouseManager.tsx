@@ -2,7 +2,12 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { Warehouse } from '../../types/inventory';
 import { StorageService } from '../../services/storage';
-import { deriveWarehouseAbbrev, getAuthorizedWarehouses } from '../../utils/additiveMerge';
+import {
+  buildNormalizedSearchTerms,
+  deriveWarehouseAbbrev,
+  getAuthorizedWarehouses,
+  matchesSearchField
+} from '../../utils/additiveMerge';
 import { 
   Warehouse as WarehouseIcon, 
   Plus, 
@@ -19,6 +24,7 @@ import {
 } from 'lucide-react';
 
 import { ConfirmDeleteModal } from '../common/ConfirmDeleteModal';
+import { SmoothInput } from '../common/SmoothInput';
 import { ModalGuard, ModalCloseButton } from '../../context/ModalContext';
 
 export const WarehouseManager: React.FC = () => {
@@ -177,15 +183,19 @@ export const WarehouseManager: React.FC = () => {
     [warehouses, currentUser]
   );
 
-  const filtered = visibleWarehouses.filter(w => {
-    const matchSearch = 
-      w.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      w.code.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      w.location.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (w.keeperName && w.keeperName.toLowerCase().includes(searchTerm.toLowerCase()));
-    const matchType = filterType === 'all' || w.type === filterType;
-    return matchSearch && matchType;
-  });
+  const filtered = useMemo(() => {
+    const searchTerms = buildNormalizedSearchTerms(searchTerm);
+    return visibleWarehouses.filter((w) => {
+      const matchSearch =
+        !searchTerms ||
+        matchesSearchField(w.name, searchTerms) ||
+        matchesSearchField(w.code, searchTerms) ||
+        matchesSearchField(w.location, searchTerms) ||
+        matchesSearchField(w.keeperName, searchTerms);
+      const matchType = filterType === 'all' || w.type === filterType;
+      return matchSearch && matchType;
+    });
+  }, [visibleWarehouses, searchTerm, filterType]);
 
   const getTypeName = (t: Warehouse['type']) => {
     switch (t) {
@@ -240,11 +250,11 @@ export const WarehouseManager: React.FC = () => {
       {/* Filter and stats */}
       <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-sm flex flex-col sm:flex-row sm:items-center gap-3 min-w-0 max-w-full overflow-hidden">
         <div className="relative flex-1 w-full min-w-0">
-          <input
+          <SmoothInput
             type="text"
             data-quick-search="primary"
             value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
+            onValueChange={setSearchTerm}
             placeholder="Tìm theo mã kho, tên kho, địa điểm, thủ kho..."
             className="w-full pl-9 pr-16 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-sm focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none min-h-[42px]"
           />

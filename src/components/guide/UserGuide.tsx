@@ -16,6 +16,7 @@ import {
   getUserGuideSections
 } from '../../utils/userGuideData';
 import { exportUserGuidePdf } from '../../services/userGuidePdfService';
+import { SmoothInput } from '../common/SmoothInput';
 
 interface UserGuideProps {
   onNavigate: (tab: string) => void;
@@ -144,11 +145,11 @@ export const UserGuide: React.FC<UserGuideProps> = ({ onNavigate }) => {
       {/* Quick Filter Search */}
       <div className="bg-white rounded-2xl p-4 border border-slate-200 flex flex-col sm:flex-row sm:items-center gap-3">
         <div className="relative flex-1">
-          <input
+          <SmoothInput
             type="text"
             data-quick-search="primary"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onValueChange={setSearchQuery}
             placeholder={
               isEn
                 ? 'Search workflows, Excel import, PACKAGE No., shortcuts, Cloud Sync...'

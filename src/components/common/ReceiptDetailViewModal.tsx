@@ -1,4 +1,4 @@
-import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Clock, Eye, FileSpreadsheet, Pencil, Printer, Search } from 'lucide-react';
 import {
   InboundItemDetail,
@@ -21,6 +21,7 @@ import {
 } from '../../services/excelService';
 import { ModalCloseButton, ModalGuard } from '../../context/ModalContext';
 import { PaginationBar } from './PaginationBar';
+import { SmoothInput } from './SmoothInput';
 
 interface ReceiptDetailViewModalProps {
   inbound?: InboundReceipt | null;
@@ -63,7 +64,6 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
   const [detailSearch, setDetailSearch] = useState('');
   const [detailPage, setDetailPage] = useState(1);
   const [detailPageSize, setDetailPageSize] = useState(50);
-  const deferredSearch = useDeferredValue(detailSearch);
 
   const activeReceiptId = inbound?.id || outbound?.id || '';
 
@@ -100,7 +100,7 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
   const filteredInboundItems = useMemo(() => {
     if (!inbound) return [];
     const items = Array.isArray(inbound.items) ? inbound.items : [];
-    const searchTerms = buildNormalizedSearchTerms(deferredSearch);
+    const searchTerms = buildNormalizedSearchTerms(detailSearch);
     if (!searchTerms) return items;
     return items.filter(
       (it) =>
@@ -115,12 +115,12 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
         matchesSearchField(it.storageLocation, searchTerms) ||
         matchesSearchField(it.note || it.conditionNote, searchTerms)
     );
-  }, [inbound, deferredSearch]);
+  }, [inbound, detailSearch]);
 
   const filteredOutboundItems = useMemo(() => {
     if (!outbound) return [];
     const items = Array.isArray(outbound.items) ? outbound.items : [];
-    const searchTerms = buildNormalizedSearchTerms(deferredSearch);
+    const searchTerms = buildNormalizedSearchTerms(detailSearch);
     if (!searchTerms) return items;
     return items.filter(
       (it) =>
@@ -134,7 +134,7 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
         matchesSearchField(it.shipment, searchTerms) ||
         matchesSearchField(it.note || it.purpose, searchTerms)
     );
-  }, [outbound, deferredSearch]);
+  }, [outbound, detailSearch]);
 
   const filteredInboundTotals = useMemo(
     () => sumInboundItems(filteredInboundItems),
@@ -388,12 +388,12 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
 
           {/* Quick Search inside receipt items */}
           <div className="relative">
-            <input
+            <SmoothInput
               type="text"
               data-quick-search="modal"
               value={detailSearch}
-              onChange={(e) => {
-                setDetailSearch(e.target.value);
+              onValueChange={(val) => {
+                setDetailSearch(val);
                 setDetailPage(1);
               }}
               placeholder={
@@ -506,7 +506,7 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
                     <tr>
                       <td />
                       <td className="p-2.5 text-center uppercase whitespace-nowrap">
-                        {deferredSearch.trim() ? 'TỔNG CỘNG (LỌC)' : 'TỔNG CỘNG'}
+                        {detailSearch.trim() ? 'TỔNG CỘNG (LỌC)' : 'TỔNG CỘNG'}
                       </td>
                       <td />
                       <td />
@@ -613,7 +613,7 @@ export const ReceiptDetailViewModal: React.FC<ReceiptDetailViewModalProps> = ({
                     <tr>
                       <td />
                       <td className="p-2.5 text-center uppercase whitespace-nowrap">
-                        {deferredSearch.trim() ? 'TỔNG CỘNG (LỌC)' : 'TỔNG CỘNG'}
+                        {detailSearch.trim() ? 'TỔNG CỘNG (LỌC)' : 'TỔNG CỘNG'}
                       </td>
                       <td />
                       <td />
