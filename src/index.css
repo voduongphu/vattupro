@@ -79,6 +79,7 @@
     top: var(--vtp-sticky-top, 0px);
     z-index: 15;
     background-color: var(--vtp-th-bg, #f1f5f9) !important;
+    background-clip: padding-box;
     box-shadow: inset 0 -1px 0 #e2e8f0;
   }
 

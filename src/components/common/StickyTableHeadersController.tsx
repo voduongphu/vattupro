@@ -160,6 +160,7 @@ export const StickyTableHeadersController: React.FC = () => {
     const trackedClipAncestors = new Set<HTMLElement>();
     const observedElements = new WeakSet<Element>();
     let isMutatingDom = false;
+    let mutationObserver: MutationObserver | null = null;
 
     const getHeaderRows = (thead: HTMLTableSectionElement): HTMLTableRowElement[] =>
       Array.from(thead.rows).filter((r) => !r.hasAttribute(SPACER_ATTR));
@@ -223,6 +224,7 @@ export const StickyTableHeadersController: React.FC = () => {
         }
         activeFixedPins.delete(table);
       } finally {
+        mutationObserver?.takeRecords();
         isMutatingDom = false;
       }
     };
@@ -406,6 +408,7 @@ export const StickyTableHeadersController: React.FC = () => {
           }
         }
       } finally {
+        mutationObserver?.takeRecords();
         isMutatingDom = false;
       }
     };
@@ -600,12 +603,22 @@ export const StickyTableHeadersController: React.FC = () => {
       observedElements.add(headerEl);
     }
 
-    const mutationObserver = new MutationObserver((mutations) => {
+    mutationObserver = new MutationObserver((mutations) => {
       if (isMutatingDom) return;
-      // Ignore pure spacer mutations
+      // Ignore pure spacer mutations (spacerRow is added/removed inside thead)
       const hasRelevantMutation = mutations.some((m) => {
         const targetEl = m.target as HTMLElement | null;
-        return !targetEl?.hasAttribute?.(SPACER_ATTR);
+        if (targetEl?.hasAttribute?.(SPACER_ATTR)) return false;
+        if (m.type === 'childList') {
+          const added = Array.from(m.addedNodes);
+          const removed = Array.from(m.removedNodes);
+          const onlySpacers =
+            (added.length > 0 || removed.length > 0) &&
+            added.every((n) => n instanceof HTMLElement && n.hasAttribute(SPACER_ATTR)) &&
+            removed.every((n) => n instanceof HTMLElement && n.hasAttribute(SPACER_ATTR));
+          if (onlySpacers) return false;
+        }
+        return true;
       });
       if (hasRelevantMutation) {
         scheduleSync(true);
@@ -624,7 +637,7 @@ export const StickyTableHeadersController: React.FC = () => {
     return () => {
       document.removeEventListener('scroll', handleScroll, true);
       window.removeEventListener('resize', handleResize);
-      mutationObserver.disconnect();
+      mutationObserver?.disconnect();
       resizeObserver?.disconnect();
       if (rafId !== null) {
         window.cancelAnimationFrame(rafId);

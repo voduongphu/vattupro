@@ -43,6 +43,7 @@ import {
   Search,
   Pencil,
   Trash2,
+  Check,
   CheckCircle2,
   AlertCircle,
   RefreshCw,
@@ -1675,25 +1676,67 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
     return filteredCatalogMaterials.slice(start, start + catalogPageSize);
   }, [filteredCatalogMaterials, catalogPage, catalogPageSize]);
 
+  const getCatalogItemMatchKey = (item: {
+    code?: string;
+    materialCode?: string;
+    name?: string;
+    materialName?: string;
+  }): string => {
+    const codeKey = normKey(item.code ?? item.materialCode);
+    if (codeKey) return `C:${codeKey}`;
+    const nameKey = normalizeMaterialNameLookupKey(item.name ?? item.materialName);
+    return nameKey ? `N:${nameKey}` : '';
+  };
+
   const selectedCatalogCodeSet = useMemo(() => {
     if (!isCatalogModalOpen) return new Set<string>();
     const set = new Set<string>();
     for (let i = 0; i < formItems.length; i++) {
-      const k = normKey(formItems[i].materialCode);
+      const k = getCatalogItemMatchKey(formItems[i]);
       if (k) set.add(k);
     }
     return set;
   }, [isCatalogModalOpen, formItems]);
+
+  const nonBlankFormItemsCount = useMemo(() => {
+    let count = 0;
+    for (let i = 0; i < formItems.length; i++) {
+      if (formItems[i].materialCode.trim() || formItems[i].materialName.trim()) {
+        count++;
+      }
+    }
+    return count;
+  }, [formItems]);
+
+  const isAllCatalogPageSelected =
+    pagedCatalogMaterials.length > 0 &&
+    pagedCatalogMaterials.every((m) => selectedCatalogCodeSet.has(getCatalogItemMatchKey(m)));
+
+  const isSomeCatalogPageSelected =
+    pagedCatalogMaterials.some((m) => selectedCatalogCodeSet.has(getCatalogItemMatchKey(m))) &&
+    !isAllCatalogPageSelected;
+
+  const selectedFilteredCatalogCount = useMemo(() => {
+    if (!isCatalogModalOpen || filteredCatalogMaterials.length === 0) return 0;
+    let count = 0;
+    for (let i = 0; i < filteredCatalogMaterials.length; i++) {
+      if (selectedCatalogCodeSet.has(getCatalogItemMatchKey(filteredCatalogMaterials[i]))) {
+        count++;
+      }
+    }
+    return count;
+  }, [isCatalogModalOpen, filteredCatalogMaterials, selectedCatalogCodeSet]);
 
   const toggleCatalogItemSelection = (mat: MaterialItem) => {
     if (catalogTargetRowIdx !== null) {
       applyCatalogMaterialToTargetOrAppend(mat, true);
       return;
     }
-    const targetCodeKey = normKey(mat.code);
-    const alreadySelected = formItems.some((it) => normKey(it.materialCode) === targetCodeKey);
+    const targetKey = getCatalogItemMatchKey(mat);
+    if (!targetKey) return;
+    const alreadySelected = formItems.some((it) => getCatalogItemMatchKey(it) === targetKey);
     if (alreadySelected) {
-      setFormItems((prev) => prev.filter((it) => normKey(it.materialCode) !== targetCodeKey));
+      setFormItems((prev) => prev.filter((it) => getCatalogItemMatchKey(it) !== targetKey));
       return;
     }
     setFormItemSearch('');
@@ -1706,6 +1749,84 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
       return next;
     });
     setFormError('');
+  };
+
+  const toggleSelectCatalogPage = () => {
+    if (pagedCatalogMaterials.length === 0) return;
+
+    if (isAllCatalogPageSelected) {
+      const pageKeys = new Set<string>();
+      for (let i = 0; i < pagedCatalogMaterials.length; i++) {
+        const k = getCatalogItemMatchKey(pagedCatalogMaterials[i]);
+        if (k) pageKeys.add(k);
+      }
+      setFormItems((prev) => prev.filter((it) => !pageKeys.has(getCatalogItemMatchKey(it))));
+    } else {
+      setFormItemSearch('');
+      setFormItems((prev) => {
+        const singleBlank =
+          prev.length === 1 && !prev[0].materialCode.trim() && !prev[0].materialName.trim();
+        const base = singleBlank ? [] : prev;
+        const existingKeys = new Set<string>();
+        for (let i = 0; i < base.length; i++) {
+          const k = getCatalogItemMatchKey(base[i]);
+          if (k) existingKeys.add(k);
+        }
+        const additions: InboundItemDetail[] = [];
+        for (let i = 0; i < pagedCatalogMaterials.length; i++) {
+          const mat = pagedCatalogMaterials[i];
+          const k = getCatalogItemMatchKey(mat);
+          if (k && !existingKeys.has(k)) {
+            existingKeys.add(k);
+            additions.push(buildInboundItemFromCatalog(mat, base.length + additions.length));
+          }
+        }
+        if (additions.length === 0) return prev;
+        const next = [...base, ...additions];
+        setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
+        return next;
+      });
+      setFormError('');
+    }
+  };
+
+  const selectAllFilteredCatalog = () => {
+    if (filteredCatalogMaterials.length === 0) return;
+    setFormItemSearch('');
+    setFormItems((prev) => {
+      const singleBlank =
+        prev.length === 1 && !prev[0].materialCode.trim() && !prev[0].materialName.trim();
+      const base = singleBlank ? [] : prev;
+      const existingKeys = new Set<string>();
+      for (let i = 0; i < base.length; i++) {
+        const k = getCatalogItemMatchKey(base[i]);
+        if (k) existingKeys.add(k);
+      }
+      const additions: InboundItemDetail[] = [];
+      for (let i = 0; i < filteredCatalogMaterials.length; i++) {
+        const mat = filteredCatalogMaterials[i];
+        const k = getCatalogItemMatchKey(mat);
+        if (k && !existingKeys.has(k)) {
+          existingKeys.add(k);
+          additions.push(buildInboundItemFromCatalog(mat, base.length + additions.length));
+        }
+      }
+      if (additions.length === 0) return prev;
+      const next = [...base, ...additions];
+      setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
+      return next;
+    });
+    setFormError('');
+  };
+
+  const clearSelectedFilteredCatalog = () => {
+    if (filteredCatalogMaterials.length === 0) return;
+    const filterKeys = new Set<string>();
+    for (let i = 0; i < filteredCatalogMaterials.length; i++) {
+      const k = getCatalogItemMatchKey(filteredCatalogMaterials[i]);
+      if (k) filterKeys.add(k);
+    }
+    setFormItems((prev) => prev.filter((it) => !filterKeys.has(getCatalogItemMatchKey(it))));
   };
 
   // Lọc & phân trang các dòng vật tư trong form
@@ -1756,7 +1877,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
 
         <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-[96vw] 2xl:max-w-[1760px] max-h-[94dvh] flex flex-col overflow-hidden animate-in zoom-in-95">
           {/* Header */}
-          <div className="flex items-center justify-between p-4 sm:p-5 border-b border-slate-100 bg-slate-50 gap-2">
+          <div className="shrink-0 flex items-center justify-between p-4 sm:p-5 border-b border-slate-100 bg-slate-50 gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <div
                 className={`p-2 rounded-xl shrink-0 ${
@@ -1788,7 +1909,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
           <form
             ref={voucherFormRef}
             onSubmit={handleSaveCreate}
-            className="overflow-y-auto overscroll-contain flex-1"
+            className="overflow-y-auto overscroll-contain flex-1 min-h-0"
           >
             <div className="p-4 sm:p-6 space-y-4">
               {formError && (
@@ -2271,7 +2392,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                   {isQuickCatalogOpen && (
                     <div
                       ref={quickCatalogDropdownRef}
-                      className="absolute left-2.5 right-2.5 top-full mt-1.5 bg-white rounded-xl shadow-2xl border border-slate-200 z-30 max-h-72 overflow-y-auto animate-in fade-in slide-in-from-top-1"
+                      className="absolute left-2.5 right-2.5 top-full mt-1.5 bg-white rounded-xl shadow-2xl border border-slate-200 z-40 max-h-72 overflow-y-auto animate-in fade-in slide-in-from-top-1"
                     >
                       <div className="p-2.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between text-[11px] text-slate-600 font-semibold sticky top-0 z-10">
                         <span>
@@ -2358,30 +2479,33 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                   </div>
                 )}
 
-                <div className="border border-slate-200 rounded-xl overflow-clip bg-white">
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs min-w-[1760px]">
-                      <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
+                <div className="border border-slate-200 rounded-xl overflow-hidden bg-white">
+                  <div className="overflow-x-auto overflow-y-auto max-h-[60dvh] overscroll-contain">
+                    <table
+                      data-no-sticky-header="true"
+                      className="w-full text-left text-xs min-w-[1760px] border-separate border-spacing-0"
+                    >
+                      <thead className="bg-slate-100 text-slate-700 font-semibold">
                         <tr>
-                          <th className="p-2 w-11 text-center">STT</th>
-                          <th className="p-2 min-w-[220px]">Mã vật tư</th>
-                          <th className="p-2 min-w-[290px]">Tên vật tư (*)</th>
-                          <th className="p-2 min-w-[165px]">Số kiện (Package No.)</th>
-                          <th className="p-2 min-w-[140px]">Mã lô</th>
-                          <th className="p-2 min-w-[145px]">Bản vẽ</th>
-                          <th className="p-2 min-w-[115px] text-right">Số lượng</th>
-                          <th className="p-2 min-w-[85px] text-center">ĐVT</th>
-                          <th className="p-2 min-w-[125px] text-right">Khối lượng (Kg)</th>
-                          <th className="p-2 min-w-[130px] text-right">Đơn giá (VNĐ)</th>
-                          <th className="p-2 min-w-[130px] text-right">Thành tiền</th>
-                          <th className="p-2 min-w-[155px]">Vị trí lưu kho/bãi</th>
-                          <th className="p-2 min-w-[180px]">Ghi chú</th>
-                          <th className="p-2 w-14 text-center sticky right-0 bg-slate-100 z-10 shadow-[-2px_0_4px_rgba(0,0,0,0.06)] border-l border-slate-200">
+                          <th className="p-2 w-11 text-center sticky top-0 z-20 bg-slate-100 border-b border-slate-200">STT</th>
+                          <th className="p-2 min-w-[220px] sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Mã vật tư</th>
+                          <th className="p-2 min-w-[290px] sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Tên vật tư (*)</th>
+                          <th className="p-2 min-w-[165px] sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Số kiện (Package No.)</th>
+                          <th className="p-2 min-w-[140px] sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Mã lô</th>
+                          <th className="p-2 min-w-[145px] sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Bản vẽ</th>
+                          <th className="p-2 min-w-[115px] text-right sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Số lượng</th>
+                          <th className="p-2 min-w-[85px] text-center sticky top-0 z-20 bg-slate-100 border-b border-slate-200">ĐVT</th>
+                          <th className="p-2 min-w-[125px] text-right sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Khối lượng (Kg)</th>
+                          <th className="p-2 min-w-[130px] text-right sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Đơn giá (VNĐ)</th>
+                          <th className="p-2 min-w-[130px] text-right sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Thành tiền</th>
+                          <th className="p-2 min-w-[155px] sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Vị trí lưu kho/bãi</th>
+                          <th className="p-2 min-w-[180px] sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Ghi chú</th>
+                          <th className="p-2 w-14 text-center sticky top-0 right-0 bg-slate-100 z-30 shadow-[-2px_0_4px_rgba(0,0,0,0.06)] border-l border-b border-slate-200">
                             Xóa
                           </th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100">
+                      <tbody className="[&_td]:border-b [&_td]:border-slate-100">
                         {formItems.length === 0 ? (
                           <tr>
                             <td colSpan={14} className="p-8 text-center text-slate-400">
@@ -2745,39 +2869,74 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
               </div>
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 sm:p-4">
-              <div className="border border-slate-200 rounded-xl overflow-clip bg-white">
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[880px] text-left text-xs">
-                    <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
+            <div className="flex-1 min-h-0 p-3.5 sm:p-4 flex flex-col">
+              <div className="flex-1 min-h-0 border border-slate-200 rounded-xl overflow-hidden bg-white flex flex-col">
+                <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto overscroll-contain">
+                  <table
+                    data-no-sticky-header="true"
+                    className="w-full min-w-[960px] text-left text-xs border-separate border-spacing-0"
+                  >
+                    <thead className="bg-slate-100 text-slate-700 font-semibold">
                       <tr>
-                        <th className="p-3 whitespace-nowrap">Mã Vật Tư</th>
-                        <th className="p-3 min-w-[260px]">Tên Vật Tư</th>
-                        <th className="p-3 text-center">ĐVT</th>
-                        <th className="p-3">Số Kiện</th>
-                        <th className="p-3">Hạng Mục</th>
-                        <th className="p-3">Bản Vẽ</th>
-                        <th className="p-3 w-24 text-center">Thao tác</th>
+                        <th className="p-3 whitespace-nowrap sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Mã Vật Tư</th>
+                        <th className="p-3 min-w-[260px] sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Tên Vật Tư</th>
+                        <th className="p-3 text-center sticky top-0 z-20 bg-slate-100 border-b border-slate-200">ĐVT</th>
+                        <th className="p-3 sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Số Kiện</th>
+                        <th className="p-3 sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Hạng Mục</th>
+                        <th className="p-3 sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Bản Vẽ</th>
+                        {catalogTargetRowIdx === null && (
+                          <th className="p-3 w-20 text-center whitespace-nowrap sticky top-0 z-20 bg-slate-100 border-b border-slate-200">
+                            <label
+                              className="inline-flex items-center justify-center gap-1.5 cursor-pointer select-none"
+                              title={
+                                isAllCatalogPageSelected
+                                  ? 'Bỏ chọn tất cả vật tư trên trang này'
+                                  : 'Chọn tất cả vật tư trên trang này'
+                              }
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isAllCatalogPageSelected}
+                                disabled={pagedCatalogMaterials.length === 0}
+                                ref={(el) => {
+                                  if (el) el.indeterminate = isSomeCatalogPageSelected;
+                                }}
+                                onChange={toggleSelectCatalogPage}
+                                className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 border-slate-300 cursor-pointer disabled:opacity-40"
+                              />
+                              <span>Chọn</span>
+                            </label>
+                          </th>
+                        )}
+                        <th className="p-3 w-28 text-center whitespace-nowrap sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Thao tác</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
+                    <tbody className="[&_td]:border-b [&_td]:border-slate-100">
                       {pagedCatalogMaterials.length === 0 ? (
                         <tr>
-                          <td colSpan={7} className="p-8 text-center text-slate-400">
+                          <td
+                            colSpan={catalogTargetRowIdx === null ? 8 : 7}
+                            className="p-8 text-center text-slate-400"
+                          >
                             Không tìm thấy vật tư nào trong Danh mục.
                           </td>
                         </tr>
                       ) : (
                         pagedCatalogMaterials.map((mat) => {
-                          const isSelected = selectedCatalogCodeSet.has(normKey(mat.code));
+                          const isSelected = selectedCatalogCodeSet.has(getCatalogItemMatchKey(mat));
                           return (
                             <tr
                               key={mat.id}
                               onDoubleClick={() => applyCatalogMaterialToTargetOrAppend(mat, true)}
                               onClick={() => toggleCatalogItemSelection(mat)}
-                              className={`cursor-pointer transition-colors ${
+                              className={`cursor-pointer select-none transition-colors ${
                                 isSelected ? 'bg-blue-50/70 hover:bg-blue-100/60' : 'hover:bg-slate-50'
                               }`}
+                              title={
+                                catalogTargetRowIdx !== null
+                                  ? `Bấm để chọn vật tư cho dòng #${catalogTargetRowIdx + 1}`
+                                  : "Tích chọn nhiều mục hoặc nhấp đúp để đưa ngay vào phiếu nhập"
+                              }
                             >
                               <td className="p-3 font-mono font-bold text-blue-700 whitespace-nowrap" data-user-content="true">
                                 {mat.code}
@@ -2799,6 +2958,24 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                               <td className="p-3 font-mono text-slate-600" data-user-content="true">
                                 {mat.drawingNo && mat.drawingNo !== 'N/A' ? mat.drawingNo : '-'}
                               </td>
+                              {catalogTargetRowIdx === null && (
+                                <td
+                                  className="p-2.5 text-center"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={isSelected}
+                                    onChange={() => toggleCatalogItemSelection(mat)}
+                                    className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 border-slate-300 cursor-pointer"
+                                    title={
+                                      isSelected
+                                        ? `Bỏ chọn vật tư ${mat.code}`
+                                        : `Chọn nhập kho vật tư ${mat.code}`
+                                    }
+                                  />
+                                </td>
+                              )}
                               <td
                                 className="p-2.5 text-center"
                                 onClick={(e) => e.stopPropagation()}
@@ -2806,10 +2983,24 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => applyCatalogMaterialToTargetOrAppend(mat, true)}
-                                  className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition shadow-xs inline-flex items-center gap-1"
+                                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition shadow-xs inline-flex items-center gap-1 ${
+                                    isSelected && catalogTargetRowIdx === null
+                                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                      : 'bg-blue-600 hover:bg-blue-700 text-white'
+                                  }`}
+                                  title="Đưa ngay vào phiếu nhập và đóng hộp thoại"
                                 >
-                                  <Plus className="w-3.5 h-3.5" />
-                                  <span>Chọn</span>
+                                  {isSelected && catalogTargetRowIdx === null ? (
+                                    <>
+                                      <Check className="w-3.5 h-3.5" />
+                                      <span>Đã chọn</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Plus className="w-3.5 h-3.5" />
+                                      <span>Chọn</span>
+                                    </>
+                                  )}
                                 </button>
                               </td>
                             </tr>
@@ -2830,8 +3021,72 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
               onPageSizeChange={setCatalogPageSize}
               pageSizeOptions={[50, 100, 200]}
               itemLabel="vật tư"
-              className="shrink-0 bg-white border-t border-slate-200"
+              className="shrink-0 bg-white border-t border-slate-200 shadow-[0_-4px_12px_-4px_rgba(15,23,42,0.06)]"
             />
+
+            {catalogTargetRowIdx === null && (
+              <div className="shrink-0 p-3.5 sm:p-4 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="text-xs text-slate-600 flex flex-wrap items-center gap-1.5">
+                  <span>
+                    Đã chọn trong phiếu nhập:{' '}
+                    <strong className="text-blue-700 font-bold tabular-nums">
+                      {nonBlankFormItemsCount.toLocaleString('vi-VN')}
+                    </strong>{' '}
+                    mục hàng
+                  </span>
+                  {filteredCatalogMaterials.length > 0 && (
+                    <span className="text-slate-400">
+                      ({selectedFilteredCatalogCount.toLocaleString('vi-VN')}/
+                      {filteredCatalogMaterials.length.toLocaleString('vi-VN')} vật tư đang hiển thị)
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  {filteredCatalogMaterials.length > pagedCatalogMaterials.length &&
+                    selectedFilteredCatalogCount < filteredCatalogMaterials.length && (
+                      <button
+                        type="button"
+                        onClick={selectAllFilteredCatalog}
+                        className="px-3 py-2 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 rounded-xl text-xs font-semibold transition min-h-[38px]"
+                      >
+                        Chọn hết {filteredCatalogMaterials.length.toLocaleString('vi-VN')} kết quả lọc
+                      </button>
+                    )}
+
+                  {selectedFilteredCatalogCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearSelectedFilteredCatalog}
+                      className="px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl text-xs font-semibold transition min-h-[38px]"
+                    >
+                      Bỏ chọn ({selectedFilteredCatalogCount.toLocaleString('vi-VN')})
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsCatalogModalOpen(false);
+                      setCatalogTargetRowIdx(null);
+                      setFormItemSearch('');
+                      if (nonBlankFormItemsCount > 0) {
+                        setFormItemPage(
+                          Math.max(1, Math.ceil(formItems.length / FORM_ITEM_PAGE_SIZE))
+                        );
+                        onToast?.(
+                          `Đã cập nhật ${nonBlankFormItemsCount.toLocaleString('vi-VN')} mục vào phiếu nhập kho!`,
+                          'success'
+                        );
+                      }
+                    }}
+                    className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-sm shadow-blue-500/20 transition active:scale-95 min-h-[38px]"
+                  >
+                    Xong ({nonBlankFormItemsCount.toLocaleString('vi-VN')} mục)
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
