@@ -1036,12 +1036,16 @@ export function shouldConnectSyncWebSocket(params: {
   hasSession: boolean;
   sessionToken?: string | null;
   manualPaused: boolean;
+  isCloudActive?: boolean;
 }): boolean {
   if (!params.hasSession || params.manualPaused) {
     return false;
   }
   const token = String(params.sessionToken || '').trim();
-  if (!token || token.startsWith('static-')) {
+  if (!token || token.startsWith('static-') || token.startsWith('cloud.')) {
+    return false;
+  }
+  if (params.isCloudActive) {
     return false;
   }
   return true;

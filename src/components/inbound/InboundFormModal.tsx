@@ -2486,33 +2486,30 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                   </div>
                 )}
 
-                <div className="border border-slate-200 rounded-xl overflow-hidden bg-white">
-                  <div className="overflow-x-auto overflow-y-auto max-h-[60dvh] overscroll-contain">
-                    <table
-                      data-no-sticky-header="true"
-                      className="w-full text-left text-xs min-w-[1760px] border-separate border-spacing-0"
-                    >
-                      <thead className="bg-slate-100 text-slate-700 font-semibold">
+                <div className="border border-slate-200 rounded-xl overflow-clip bg-white">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs min-w-[1760px]">
+                      <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
                         <tr>
-                          <th className="p-2 w-11 text-center sticky top-0 z-20 bg-slate-100 border-b border-slate-200">STT</th>
-                          <th className="p-2 min-w-[220px] sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Mã vật tư</th>
-                          <th className="p-2 min-w-[290px] sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Tên vật tư (*)</th>
-                          <th className="p-2 min-w-[165px] sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Số kiện (Package No.)</th>
-                          <th className="p-2 min-w-[140px] sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Mã lô</th>
-                          <th className="p-2 min-w-[145px] sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Bản vẽ</th>
-                          <th className="p-2 min-w-[115px] text-right sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Số lượng</th>
-                          <th className="p-2 min-w-[85px] text-center sticky top-0 z-20 bg-slate-100 border-b border-slate-200">ĐVT</th>
-                          <th className="p-2 min-w-[125px] text-right sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Khối lượng (Kg)</th>
-                          <th className="p-2 min-w-[130px] text-right sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Đơn giá (VNĐ)</th>
-                          <th className="p-2 min-w-[130px] text-right sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Thành tiền</th>
-                          <th className="p-2 min-w-[155px] sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Vị trí lưu kho/bãi</th>
-                          <th className="p-2 min-w-[180px] sticky top-0 z-20 bg-slate-100 border-b border-slate-200">Ghi chú</th>
-                          <th className="p-2 w-14 text-center sticky top-0 right-0 bg-slate-100 z-30 shadow-[-2px_0_4px_rgba(0,0,0,0.06)] border-l border-b border-slate-200">
+                          <th className="p-2 w-11 text-center">STT</th>
+                          <th className="p-2 min-w-[220px]">Mã vật tư</th>
+                          <th className="p-2 min-w-[290px]">Tên vật tư (*)</th>
+                          <th className="p-2 min-w-[165px]">Số kiện (Package No.)</th>
+                          <th className="p-2 min-w-[140px]">Mã lô</th>
+                          <th className="p-2 min-w-[145px]">Bản vẽ</th>
+                          <th className="p-2 min-w-[115px] text-right">Số lượng</th>
+                          <th className="p-2 min-w-[85px] text-center">ĐVT</th>
+                          <th className="p-2 min-w-[125px] text-right">Khối lượng (Kg)</th>
+                          <th className="p-2 min-w-[130px] text-right">Đơn giá (VNĐ)</th>
+                          <th className="p-2 min-w-[130px] text-right">Thành tiền</th>
+                          <th className="p-2 min-w-[155px]">Vị trí lưu kho/bãi</th>
+                          <th className="p-2 min-w-[180px]">Ghi chú</th>
+                          <th className="p-2 w-14 text-center sticky right-0 bg-slate-100 z-10 shadow-[-2px_0_4px_rgba(0,0,0,0.06)] border-l border-slate-200">
                             Xóa
                           </th>
                         </tr>
                       </thead>
-                      <tbody className="[&_td]:border-b [&_td]:border-slate-100">
+                      <tbody className="divide-y divide-slate-100">
                         {formItems.length === 0 ? (
                           <tr>
                             <td colSpan={14} className="p-8 text-center text-slate-400">

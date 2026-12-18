@@ -167,7 +167,28 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(distPath));
+    const assetsPath = path.join(distPath, 'assets');
+    if (fs.existsSync(assetsPath)) {
+      app.use(
+        '/assets',
+        express.static(assetsPath, {
+          maxAge: '365d',
+          immutable: true,
+          etag: true
+        })
+      );
+    }
+    app.use(
+      express.static(distPath, {
+        maxAge: '1h',
+        etag: true,
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith(`${path.sep}index.html`) || filePath.endsWith('/index.html')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          }
+        }
+      })
+    );
     app.use((req, res, next) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         next();
@@ -175,6 +196,7 @@ async function startServer() {
       }
       const indexHtml = path.join(distPath, 'index.html');
       if (fs.existsSync(indexHtml)) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.sendFile(indexHtml);
       } else {
         res.status(200).send('OK');
@@ -182,8 +204,8 @@ async function startServer() {
     });
   }
 
-  httpServer.keepAliveTimeout = 65_000;
-  httpServer.headersTimeout = 66_000;
+  httpServer.keepAliveTimeout = 10_000;
+  httpServer.headersTimeout = 11_000;
 
   let isListening = false;
   httpServer.on('error', (err) => {

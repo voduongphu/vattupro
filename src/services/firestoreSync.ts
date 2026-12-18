@@ -2080,12 +2080,6 @@ async function pushSingleOsdAttachment(osdId: string, pdf: OsdPdfAttachment): Pr
     }
 
     syncedAttachmentSignatures.add(attSig);
-
-    void fetch('/api/osd/attachment', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ osdId, attachment: pdf })
-    }).catch(() => {});
   } catch (err) {
     console.warn('pushSingleOsdAttachment deferred:', err);
   }
@@ -2101,7 +2095,10 @@ async function getOsdPdfAttachment(osdId: string): Promise<string | null> {
   }
 
   const fbUser = auth.currentUser;
-  if (fbUser && fbUser.emailVerified && !isFirestoreCircuitOpen()) {
+  const hasCloudAttachmentAccess = Boolean(
+    fbUser && fbUser.emailVerified && !isFirestoreCircuitOpen() && !cloudConnectionPaused
+  );
+  if (hasCloudAttachmentAccess) {
     try {
       const safeOsdId = makeSafeDocId('att', osdId);
       const c0Id = `${safeOsdId}_c0`;
@@ -2135,6 +2132,7 @@ async function getOsdPdfAttachment(osdId: string): Promise<string | null> {
           return fullDataUrl;
         }
       }
+      return null;
     } catch (err) {
       console.warn('Error fetching osd attachment from cloud:', err);
     }

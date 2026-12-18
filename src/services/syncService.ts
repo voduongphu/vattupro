@@ -842,13 +842,18 @@ async function fetchJson<T>(
 function sendWsAuthCheck(): void {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
   const current = getStoredUnifiedSession();
+  const isCloudActive =
+    !FirestoreSyncService.isConnectionPaused() &&
+    (FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser());
   if (
     !shouldConnectSyncWebSocket({
       hasSession: Boolean(current),
       sessionToken: current?.session.sessionToken,
-      manualPaused: FirestoreSyncService.isManualPaused()
+      manualPaused: FirestoreSyncService.isManualPaused(),
+      isCloudActive
     })
   ) {
+    closeWebSocketCleanly();
     return;
   }
   if (!current) return;
@@ -2198,13 +2203,20 @@ function closeWebSocketCleanly(): void {
 function connectWebSocket(force = false): void {
   if (typeof window === 'undefined') return;
   const currentSess = getStoredUnifiedSession();
+  const isCloudActive =
+    !FirestoreSyncService.isConnectionPaused() &&
+    (FirestoreSyncService.isCloudConnected() || FirestoreSyncService.hasAuthenticatedCloudUser());
   if (
     !shouldConnectSyncWebSocket({
       hasSession: Boolean(currentSess),
       sessionToken: currentSess?.session.sessionToken,
-      manualPaused: FirestoreSyncService.isManualPaused()
+      manualPaused: FirestoreSyncService.isManualPaused(),
+      isCloudActive
     })
   ) {
+    if (ws) {
+      closeWebSocketCleanly();
+    }
     return;
   }
   if (!force && !wsEverOpened && wsFailCount >= 3) {
@@ -2442,9 +2454,7 @@ export const SyncService = {
         notifyOsdListeners(currentList);
       },
       onCloudSessionReady: () => {
-        resetWsReconnectBudget();
-        connectWebSocket(true);
-        sendWsAuthCheck();
+        closeWebSocketCleanly();
         void verifySessionHeartbeat(true, true);
       },
       onForceKickSession: (kick) => {
@@ -2548,8 +2558,6 @@ export const SyncService = {
         if (FirestoreSyncService.isManualPaused()) {
           return;
         }
-        connectWebSocket();
-        sendWsAuthCheck();
         const current = getStoredUnifiedSession();
         const isCloudMode =
           !FirestoreSyncService.isConnectionPaused() &&
@@ -2557,6 +2565,9 @@ export const SyncService = {
             FirestoreSyncService.hasAuthenticatedCloudUser() ||
             Boolean(current?.session.sessionToken.startsWith('cloud.')));
         if (isCloudMode) {
+          if (ws) {
+            closeWebSocketCleanly();
+          }
           if (current && FirestoreSyncService.hasAuthenticatedCloudUser()) {
             const watchKey = resolveConsistentSessionKey({
               user: current.user,
@@ -2582,6 +2593,8 @@ export const SyncService = {
           }
           return;
         }
+        connectWebSocket();
+        sendWsAuthCheck();
         void verifySessionHeartbeat(true);
         if (current && (!hasCompletedInitialLocalSync || !ws || ws.readyState !== WebSocket.OPEN)) {
           void reconcileInternal({ trigger: 'startup', forceManifestRefresh: true });
@@ -2626,17 +2639,20 @@ export const SyncService = {
         lastInteractionCheckMs = now;
         const current = getStoredUnifiedSession();
         if (!current) return;
+        const isCloudMode =
+          !FirestoreSyncService.isConnectionPaused() &&
+          (FirestoreSyncService.isCloudConnected() ||
+            FirestoreSyncService.hasAuthenticatedCloudUser() ||
+            current.session.sessionToken.startsWith('cloud.'));
+        if (isCloudMode) {
+          if (ws) closeWebSocketCleanly();
+          return;
+        }
         if (ws && ws.readyState === WebSocket.OPEN) {
           sendWsAuthCheck();
           return;
         }
         connectWebSocket();
-        if (
-          !FirestoreSyncService.isConnectionPaused() &&
-          (FirestoreSyncService.isCloudConnected() || current.session.sessionToken.startsWith('cloud.'))
-        ) {
-          return;
-        }
         void verifySessionHeartbeat();
       };
       window.addEventListener('pointerdown', handleInteraction, { passive: true });
@@ -2646,18 +2662,21 @@ export const SyncService = {
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
         const current = getStoredUnifiedSession();
         if (!current || authTransitionCount > 0) return;
+        // Khi sử dụng Cloud Firestore: hoàn toàn đồng bộ theo sự kiện thay đổi (onSnapshot / mutation), không giữ WebSocket hay kiểm tra định kỳ HTTP lên Cloud Run
+        const isCloudMode =
+          !FirestoreSyncService.isConnectionPaused() &&
+          (FirestoreSyncService.isCloudConnected() ||
+            FirestoreSyncService.hasAuthenticatedCloudUser() ||
+            current.session.sessionToken.startsWith('cloud.'));
+        if (isCloudMode) {
+          if (ws) closeWebSocketCleanly();
+          return;
+        }
         if (ws && ws.readyState === WebSocket.OPEN) {
           sendWsAuthCheck();
           return;
         }
         connectWebSocket();
-        // Khi sử dụng Cloud Firestore: hoàn toàn đồng bộ theo sự kiện thay đổi (onSnapshot / mutation), không kiểm tra định kỳ HTTP
-        if (
-          !FirestoreSyncService.isConnectionPaused() &&
-          (FirestoreSyncService.isCloudConnected() || current.session.sessionToken.startsWith('cloud.'))
-        ) {
-          return;
-        }
         void verifySessionHeartbeat();
       }, 15000);
     }
@@ -2675,7 +2694,13 @@ export const SyncService = {
       updateNetworkStatus(false);
       return false;
     }
-    if (FirestoreSyncService.isCloudConnected()) {
+    const current = getStoredUnifiedSession();
+    if (
+      FirestoreSyncService.isCloudConnected() ||
+      (!FirestoreSyncService.isConnectionPaused() &&
+        (FirestoreSyncService.hasAuthenticatedCloudUser() ||
+          Boolean(current?.session.sessionToken.startsWith('cloud.'))))
+    ) {
       updateNetworkStatus(true);
       return true;
     }
@@ -2732,8 +2757,20 @@ export const SyncService = {
       pushDebounceTimer = null;
     }
 
-    resetWsReconnectBudget();
-    connectWebSocket(true);
+    const currentSess = getStoredUnifiedSession();
+    const isCloudPaused = FirestoreSyncService.isConnectionPaused();
+    const isCloudSessionMode =
+      FirestoreSyncService.isCloudConnected() ||
+      FirestoreSyncService.hasAuthenticatedCloudUser() ||
+      Boolean(currentSess?.session.sessionToken.startsWith('cloud.'));
+    const shouldTryCloud = Boolean(options?.requireCloud) || (isCloudSessionMode && !isCloudPaused);
+
+    if (shouldTryCloud) {
+      closeWebSocketCleanly();
+    } else {
+      resetWsReconnectBudget();
+      connectWebSocket(true);
+    }
 
     FirestoreSyncService.resetTransferProgressIfIdle();
     localTransferTracker.begin();
@@ -2747,14 +2784,6 @@ export const SyncService = {
       let pushedChanges = false;
       let cloudQuotaExceeded = false;
       let cloudErrorMsg: string | undefined;
-
-      const currentSess = getStoredUnifiedSession();
-      const isCloudPaused = FirestoreSyncService.isConnectionPaused();
-      const isCloudSessionMode =
-        FirestoreSyncService.isCloudConnected() ||
-        FirestoreSyncService.hasAuthenticatedCloudUser() ||
-        Boolean(currentSess?.session.sessionToken.startsWith('cloud.'));
-      const shouldTryCloud = Boolean(options?.requireCloud) || (isCloudSessionMode && !isCloudPaused);
 
       const syncTasks: Promise<any>[] = [
         // Đồng bộ dữ liệu thay đổi theo từng miền (Cloud Firestore hoặc Server nội bộ /api/sync + WebSocket)
@@ -2970,8 +2999,7 @@ export const SyncService = {
 
     // Cho phép thử kết nối lại ngay khi người dùng bấm nút Đồng Bộ Cloud thủ công
     FirestoreSyncService.resetCircuitForManualRetry();
-    resetWsReconnectBudget();
-    connectWebSocket(true);
+    closeWebSocketCleanly();
     void verifySessionHeartbeat(true, true);
 
     if (!FirestoreSyncService.isCloudConnected() && !FirestoreSyncService.hasAuthenticatedCloudUser()) {
@@ -3332,19 +3360,6 @@ export const SyncService = {
   }> {
     notifySyncState(true);
     try {
-      // Sao lưu đồng thời xuống máy chủ nội bộ Express
-      void fetch('/api/sync/meta', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          clientId: CLIENT_ID,
-          users: StorageService.getUsers(),
-          warehouses: StorageService.getWarehouses(),
-          tombstones: StorageService.getTombstones(),
-          osd: StorageService.getOsdReceipts()
-        })
-      }).catch(() => {});
-
       if (!FirestoreSyncService.isCloudConnected() && !FirestoreSyncService.hasAuthenticatedCloudUser()) {
         const connRes = await this.connectCloudSync({ reuseExistingIfAvailable: true, forceSelectAccount: false });
         if (!connRes.success) {
@@ -3518,24 +3533,6 @@ export const SyncService = {
           StorageService.appendLoginHistoryEntries([loginEntry]);
           void FirestoreSyncService.recordLoginHistoryToCloud([loginEntry]);
 
-          // Đồng bộ ngầm tài khoản Google lên máy chủ /api để luôn đồng nhất dữ liệu
-          void fetch('/api/auth/google-login', {
-            method: 'POST',
-            cache: 'no-store',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              email: emailLower,
-              displayName,
-              uid,
-              deviceId,
-              deviceLabel,
-              sessionToken: cloudRes.session.sessionToken,
-              issuedAtMs: cloudRes.session.issuedAtMs,
-              localUsers: StorageService.getUsers(),
-              forceLogoutOtherDevice: true
-            })
-          }).catch(() => {});
-
           try {
             authChannel?.postMessage({
               type: 'auth:session_replaced',
@@ -3551,9 +3548,7 @@ export const SyncService = {
             // ignore
           }
 
-          resetWsReconnectBudget();
-          connectWebSocket(true);
-          sendWsAuthCheck();
+          closeWebSocketCleanly();
 
           // Nhường trình duyệt render giao diện chính ngay lập tức rồi mới kiểm tra đồng bộ Cloud dưới nền
           setTimeout(() => {
@@ -3925,9 +3920,7 @@ export const SyncService = {
         StorageService.appendLoginHistoryEntries([redirectLoginEntry]);
         void FirestoreSyncService.recordLoginHistoryToCloud([redirectLoginEntry]);
 
-        resetWsReconnectBudget();
-        connectWebSocket(true);
-        sendWsAuthCheck();
+        closeWebSocketCleanly();
 
         setTimeout(() => {
           void reconcileInternal({
@@ -4126,17 +4119,6 @@ export const SyncService = {
         deviceLabel
       );
       if (cloudRes.handled && cloudRes.success) {
-        void fetch('/api/auth/force-logout', {
-          method: 'POST',
-          cache: 'no-store',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            googleEmail: emailLower,
-            deviceId,
-            deviceLabel,
-            localUsers: StorageService.getUsers()
-          })
-        }).catch(() => {});
         return {
           success: true,
           message: cloudRes.message
@@ -4422,9 +4404,7 @@ export const SyncService = {
               // ignore
             }
 
-            resetWsReconnectBudget();
-            connectWebSocket(true);
-            sendWsAuthCheck();
+            closeWebSocketCleanly();
 
             queueMicrotask(() => {
               void reconcileInternal({
@@ -4942,8 +4922,11 @@ export const SyncService = {
             saveStaticSessionEntry(current.session.userKey, null);
           }
 
-          // Luôn dọn dẹp phiên trên máy chủ Express nội bộ để không bị kẹt phiên cũ khi đổi sang điện thoại
-          if (!current.session.sessionToken.startsWith('static-')) {
+          // Chỉ dọn dẹp phiên trên máy chủ Express nội bộ nếu đây là phiên do Express cấp (không phải static- hoặc cloud.)
+          if (
+            !current.session.sessionToken.startsWith('static-') &&
+            !current.session.sessionToken.startsWith('cloud.')
+          ) {
             await Promise.race([
               fetch('/api/auth/logout', {
                 method: 'POST',

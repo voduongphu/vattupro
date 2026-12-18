@@ -2016,12 +2016,30 @@ describe('cloudSyncHelpers', () => {
     assert.deepEqual(tombOnlyRes.itemsToPush, []);
   });
 
-  it('shouldConnectSyncWebSocket enables /api/ws-sync for both Cloud and local sessions unless manually paused or static', () => {
+  it('shouldConnectSyncWebSocket disables /api/ws-sync for Cloud sessions and enables only for active local server sessions', () => {
     assert.equal(
       shouldConnectSyncWebSocket({
         hasSession: true,
         sessionToken: 'cloud.1700000000000.abc',
         manualPaused: false
+      }),
+      false
+    );
+    assert.equal(
+      shouldConnectSyncWebSocket({
+        hasSession: true,
+        sessionToken: 'nonce.1700000000000.ZGV2.sig',
+        manualPaused: false,
+        isCloudActive: true
+      }),
+      false
+    );
+    assert.equal(
+      shouldConnectSyncWebSocket({
+        hasSession: true,
+        sessionToken: 'nonce.1700000000000.ZGV2.sig',
+        manualPaused: false,
+        isCloudActive: false
       }),
       true
     );
@@ -2029,14 +2047,6 @@ describe('cloudSyncHelpers', () => {
       shouldConnectSyncWebSocket({
         hasSession: true,
         sessionToken: 'nonce.1700000000000.ZGV2.sig',
-        manualPaused: false
-      }),
-      true
-    );
-    assert.equal(
-      shouldConnectSyncWebSocket({
-        hasSession: true,
-        sessionToken: 'cloud.1700000000000.abc',
         manualPaused: true
       }),
       false
@@ -2052,7 +2062,7 @@ describe('cloudSyncHelpers', () => {
     assert.equal(
       shouldConnectSyncWebSocket({
         hasSession: false,
-        sessionToken: 'cloud.1700000000000.abc',
+        sessionToken: 'nonce.1700000000000.ZGV2.sig',
         manualPaused: false
       }),
       false
