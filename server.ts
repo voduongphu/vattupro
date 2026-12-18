@@ -133,8 +133,9 @@ async function startServer() {
   );
 
   const isDev =
-    process.env.DEV_SERVER === 'true' ||
-    (!isCloudRun && process.env.NODE_ENV !== 'production' && !hasBuiltDist);
+    !isCloudRun &&
+    (process.env.DEV_SERVER === 'true' ||
+      (process.env.NODE_ENV !== 'production' && !hasBuiltDist));
 
   httpServer.on('upgrade', (req, socket, head) => {
     const pathname = (req.url || '').split('?')[0];
@@ -204,8 +205,8 @@ async function startServer() {
     });
   }
 
-  httpServer.keepAliveTimeout = 10_000;
-  httpServer.headersTimeout = 11_000;
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
 
   let isListening = false;
   httpServer.on('error', (err) => {
@@ -217,7 +218,9 @@ async function startServer() {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     isListening = true;
-    console.log(`Inventory Sync Server listening on http://0.0.0.0:${PORT}`);
+    console.log(
+      `Inventory Sync Server listening on http://0.0.0.0:${PORT} (node=${process.version}, cloudRun=${isCloudRun}, dev=${isDev}, dist=${hasBuiltDist})`
+    );
   });
 
   const shutdown = (signal: string) => {
