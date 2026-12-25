@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { InboundReceipt, InboundItemDetail, Warehouse, MaterialItem } from '../../types/inventory';
 import { StorageService } from '../../services/storage';
@@ -6,7 +6,8 @@ import { PaginationBar } from '../common/PaginationBar';
 import { SmoothInput } from '../common/SmoothInput';
 import { ModalGuard, ModalCloseButton, useModal } from '../../context/ModalContext';
 import {
-  computeInboundFormSnapshot,
+  computeInboundHeaderSnapshot,
+  areInboundItemsEqual,
   hasFormSnapshotChanged
 } from '../../utils/voucherFormDirty';
 import {
@@ -91,6 +92,278 @@ function isPlaceholderCategoryValue(raw: string | undefined | null): boolean {
   );
 }
 
+function isBlankCodeNamedRow(item: { materialCode?: string; materialName?: string }): boolean {
+  return !(item.materialCode || '').trim() && (item.materialName || '').trim().length > 0;
+}
+
+function countBlankCodeNamedRows(
+  items: readonly { materialCode?: string; materialName?: string }[]
+): number {
+  let count = 0;
+  for (let i = 0; i < items.length; i++) {
+    if (isBlankCodeNamedRow(items[i])) count++;
+  }
+  return count;
+}
+
+function computeInboundLineAmount(item: InboundItemDetail): number {
+  const q = roundQty(item.quantity);
+  const uPrice = Number(item.unitPrice) || 0;
+  return Number(item.totalPrice) > 0 ? Number(item.totalPrice) : q * uPrice;
+}
+
+interface InboundItemRowProps {
+  item: InboundItemDetail;
+  realIdx: number;
+  onUpdateField: (rowIdx: number, field: keyof InboundItemDetail, value: any) => void;
+  onLiveEdit: (rowId: string, field: keyof InboundItemDetail, value: any) => void;
+  onMaterialNameBlur: (rowIdx: number) => void;
+  onAutoCode: (rowIdx: number) => void;
+  onOpenCatalog: (rowIdx: number) => void;
+  onPasteCell: (
+    e: React.ClipboardEvent<HTMLInputElement>,
+    rowIdx: number,
+    field: InboundPasteField
+  ) => void;
+  onRemove: (rowIdx: number) => void;
+}
+
+const InboundItemRow = React.memo<InboundItemRowProps>(
+  ({
+    item,
+    realIdx,
+    onUpdateField,
+    onLiveEdit,
+    onMaterialNameBlur,
+    onAutoCode,
+    onOpenCatalog,
+    onPasteCell,
+    onRemove
+  }) => {
+    const lineTotal =
+      Math.round(
+        Math.max(0, roundQty(item.quantity)) *
+          Math.max(0, Number(item.unitPrice) || 0) *
+          100
+      ) / 100;
+
+    return (
+      <tr className="hover:bg-slate-50/70">
+        <td className="p-2 text-center text-slate-500 font-mono">{realIdx + 1}</td>
+        <td className="p-2">
+          <div className="flex items-center gap-1">
+            <SmoothInput
+              type="text"
+              delayMs={120}
+              flushOnBlur
+              flushOnEnter
+              value={item.materialCode}
+              onLiveChange={(val) => onLiveEdit(item.id, 'materialCode', val)}
+              onValueChange={(val) => onUpdateField(realIdx, 'materialCode', val)}
+              onPaste={(e) => onPasteCell(e, realIdx, 'materialCode')}
+              placeholder="Tự tạo theo Kho-Hạng mục"
+              className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-mono outline-none text-xs"
+            />
+            <button
+              type="button"
+              onClick={() => onAutoCode(realIdx)}
+              className="p-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded transition shrink-0"
+              title="Tạo mã vật tư theo quy tắc: Mã kho - Hạng mục - STT (4 chữ số)"
+            >
+              <Hash className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </td>
+        <td className="p-2">
+          <div className="flex items-center gap-1">
+            <SmoothInput
+              type="text"
+              delayMs={120}
+              flushOnBlur
+              flushOnEnter
+              value={item.materialName}
+              onLiveChange={(val) => onLiveEdit(item.id, 'materialName', val)}
+              onValueChange={(val) => onUpdateField(realIdx, 'materialName', val)}
+              onBlur={() => onMaterialNameBlur(realIdx)}
+              onPaste={(e) => onPasteCell(e, realIdx, 'materialName')}
+              placeholder='20"x12m PIPE, API 5L B...'
+              className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-medium outline-none text-xs"
+            />
+            <button
+              type="button"
+              onClick={() => onOpenCatalog(realIdx)}
+              className="p-1.5 bg-slate-100 hover:bg-blue-100 text-slate-600 hover:text-blue-700 border border-slate-200 rounded transition shrink-0"
+              title="Chọn vật tư từ Danh mục cho dòng này"
+            >
+              <PackageSearch className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </td>
+        <td className="p-2">
+          <SmoothInput
+            type="text"
+            delayMs={120}
+            flushOnBlur
+            flushOnEnter
+            value={item.packageNo && item.packageNo !== 'N/A' ? item.packageNo : ''}
+            onLiveChange={(val) => onLiveEdit(item.id, 'packageNo', val)}
+            onValueChange={(val) => onUpdateField(realIdx, 'packageNo', val)}
+            onPaste={(e) => onPasteCell(e, realIdx, 'packageNo')}
+            placeholder="PKG-01/15..."
+            className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-mono outline-none text-xs"
+          />
+        </td>
+        <td className="p-2">
+          <SmoothInput
+            type="text"
+            delayMs={120}
+            flushOnBlur
+            flushOnEnter
+            value={item.batchCode ?? ''}
+            onLiveChange={(val) => onLiveEdit(item.id, 'batchCode', val)}
+            onValueChange={(val) => onUpdateField(realIdx, 'batchCode', val)}
+            onPaste={(e) => onPasteCell(e, realIdx, 'batchCode')}
+            placeholder="183A0108"
+            className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-mono outline-none text-xs"
+          />
+        </td>
+        <td className="p-2">
+          <SmoothInput
+            type="text"
+            delayMs={120}
+            flushOnBlur
+            flushOnEnter
+            value={item.drawingNo && item.drawingNo !== 'N/A' ? item.drawingNo : ''}
+            onLiveChange={(val) => onLiveEdit(item.id, 'drawingNo', val)}
+            onValueChange={(val) => onUpdateField(realIdx, 'drawingNo', val)}
+            onPaste={(e) => onPasteCell(e, realIdx, 'drawingNo')}
+            placeholder="DWG-..."
+            className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-mono outline-none text-xs"
+          />
+        </td>
+        <td className="p-2 text-right">
+          <SmoothInput
+            type="number"
+            min="0"
+            step="any"
+            delayMs={120}
+            flushOnBlur
+            flushOnEnter
+            value={item.quantity === 0 ? '' : String(item.quantity)}
+            placeholder="0"
+            onLiveChange={(val) =>
+              onLiveEdit(item.id, 'quantity', val === '' ? 0 : roundQty(val))
+            }
+            onValueChange={(val) =>
+              onUpdateField(realIdx, 'quantity', val === '' ? 0 : roundQty(val))
+            }
+            onPaste={(e) => onPasteCell(e, realIdx, 'quantity')}
+            className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-right font-bold outline-none text-xs tabular-nums"
+          />
+        </td>
+        <td className="p-2 text-center">
+          <SmoothInput
+            type="text"
+            delayMs={120}
+            flushOnBlur
+            flushOnEnter
+            value={item.unit}
+            onLiveChange={(val) => onLiveEdit(item.id, 'unit', val)}
+            onValueChange={(val) => onUpdateField(realIdx, 'unit', val)}
+            onPaste={(e) => onPasteCell(e, realIdx, 'unit')}
+            placeholder="Ống"
+            className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-center outline-none text-xs"
+          />
+        </td>
+        <td className="p-2 text-right">
+          <SmoothInput
+            type="number"
+            min="0"
+            step="any"
+            delayMs={120}
+            flushOnBlur
+            flushOnEnter
+            value={item.weightKg === 0 ? '' : String(item.weightKg)}
+            placeholder="0"
+            onLiveChange={(val) =>
+              onLiveEdit(item.id, 'weightKg', val === '' ? 0 : Number(val) || 0)
+            }
+            onValueChange={(val) =>
+              onUpdateField(realIdx, 'weightKg', val === '' ? 0 : Number(val) || 0)
+            }
+            onPaste={(e) => onPasteCell(e, realIdx, 'weightKg')}
+            className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-right font-mono font-medium outline-none text-xs tabular-nums"
+          />
+        </td>
+        <td className="p-2 text-right">
+          <SmoothInput
+            type="number"
+            min="0"
+            step="any"
+            delayMs={120}
+            flushOnBlur
+            flushOnEnter
+            value={!item.unitPrice ? '' : String(item.unitPrice)}
+            placeholder="0"
+            onLiveChange={(val) =>
+              onLiveEdit(item.id, 'unitPrice', val === '' ? 0 : Number(val) || 0)
+            }
+            onValueChange={(val) =>
+              onUpdateField(realIdx, 'unitPrice', val === '' ? 0 : Number(val) || 0)
+            }
+            onPaste={(e) => onPasteCell(e, realIdx, 'unitPrice')}
+            className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-right font-mono outline-none text-xs tabular-nums"
+          />
+        </td>
+        <td className="p-2 text-right font-mono text-slate-700 tabular-nums whitespace-nowrap">
+          {lineTotal > 0 ? lineTotal.toLocaleString('vi-VN') : '-'}
+        </td>
+        <td className="p-2">
+          <SmoothInput
+            type="text"
+            delayMs={120}
+            flushOnBlur
+            flushOnEnter
+            list="inbound-form-location-list"
+            value={item.storageLocation ?? ''}
+            onLiveChange={(val) => onLiveEdit(item.id, 'storageLocation', val)}
+            onValueChange={(val) => onUpdateField(realIdx, 'storageLocation', val)}
+            onPaste={(e) => onPasteCell(e, realIdx, 'storageLocation')}
+            placeholder="Bãi A / Kệ B2"
+            className="w-full px-2 py-1 bg-white border border-slate-200 rounded outline-none text-xs"
+          />
+        </td>
+        <td className="p-2">
+          <SmoothInput
+            type="text"
+            delayMs={120}
+            flushOnBlur
+            flushOnEnter
+            value={item.note ?? item.conditionNote ?? ''}
+            onLiveChange={(val) => onLiveEdit(item.id, 'note', val)}
+            onValueChange={(val) => onUpdateField(realIdx, 'note', val)}
+            onPaste={(e) => onPasteCell(e, realIdx, 'note')}
+            placeholder="Ghi chú..."
+            className="w-full px-2 py-1 bg-white border border-slate-200 rounded outline-none text-xs"
+          />
+        </td>
+        <td className="p-2 text-center sticky right-0 bg-white/95 backdrop-blur-[2px] z-10 shadow-[-2px_0_4px_rgba(0,0,0,0.06)] border-l border-slate-100">
+          <button
+            type="button"
+            onClick={() => onRemove(realIdx)}
+            className="p-1.5 text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 hover:border-rose-300 rounded-lg transition inline-flex items-center justify-center shadow-xs"
+            title={`Xóa dòng vật tư ${realIdx + 1}`}
+            aria-label={`Xóa dòng vật tư ${realIdx + 1}`}
+          >
+            <Trash2 className="w-4 h-4 text-rose-600" />
+          </button>
+        </td>
+      </tr>
+    );
+  }
+);
+InboundItemRow.displayName = 'InboundItemRow';
+
 export interface InboundFormModalProps {
   isOpen: boolean;
   editingReceipt: InboundReceipt | null;
@@ -151,7 +424,27 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
   const initialEditSupplierRef = useRef<string>('');
   const initialEditManufacturerRef = useRef<string>('');
   const initialEditCategoryRef = useRef<string>('');
-  const initialFormSnapshotRef = useRef<string | null>(null);
+  const initialHeaderSnapshotRef = useRef<string | null>(null);
+  const initialItemsRef = useRef<InboundItemDetail[]>([]);
+  const initialItemByIdRef = useRef<Map<string, InboundItemDetail>>(new Map());
+  const dirtyItemIdsRef = useRef<Set<string>>(new Set());
+  const structuralItemsDirtyRef = useRef<boolean>(false);
+  const [itemsDirty, setItemsDirty] = useState(false);
+  const [blankCodeNamedCount, setBlankCodeNamedCount] = useState(0);
+  const totalsAccRef = useRef({
+    totalQuantity: 0,
+    totalWeightKg: 0,
+    totalAmount: 0,
+    packageCount: 0
+  });
+  const [formTotals, setFormTotals] = useState({
+    totalQuantity: 0,
+    totalWeightKg: 0,
+    totalAmount: 0,
+    packageCount: 0
+  });
+  const liveHeaderRef = useRef<Record<string, string>>({});
+  const liveRowEditsRef = useRef<Map<string, Partial<InboundItemDetail>>>(new Map());
   const voucherFormRef = useRef<HTMLFormElement | null>(null);
   const voucherSubmitBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -183,6 +476,144 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
   const authorizedWarehouses = useMemo(
     () => getAuthorizedWarehouses(warehouses, currentUser),
     [warehouses, currentUser]
+  );
+
+  const syncTotalsFromItems = useCallback((items: readonly InboundItemDetail[]) => {
+    let totalQty = 0;
+    let totalWeight = 0;
+    let totalAmt = 0;
+    let pkgCount = 0;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      totalQty += roundQty(it.quantity);
+      totalWeight += Number(it.weightKg) || 0;
+      totalAmt += computeInboundLineAmount(it);
+      if (it.batchCode || it.packageNo) pkgCount++;
+    }
+    totalsAccRef.current = {
+      totalQuantity: totalQty,
+      totalWeightKg: totalWeight,
+      totalAmount: totalAmt,
+      packageCount: pkgCount
+    };
+    setFormTotals({
+      totalQuantity: roundQty(totalQty),
+      totalWeightKg: Math.round(totalWeight * 100) / 100,
+      totalAmount: Math.round(totalAmt * 100) / 100,
+      packageCount: pkgCount
+    });
+  }, []);
+
+  const applyTotalsDeltaForRow = useCallback(
+    (prevRow: InboundItemDetail, nextRow: InboundItemDetail) => {
+      const dQty = roundQty(nextRow.quantity) - roundQty(prevRow.quantity);
+      const dWeight = (Number(nextRow.weightKg) || 0) - (Number(prevRow.weightKg) || 0);
+      const dAmt = computeInboundLineAmount(nextRow) - computeInboundLineAmount(prevRow);
+      const hadPkg = Boolean(prevRow.batchCode || prevRow.packageNo);
+      const hasPkg = Boolean(nextRow.batchCode || nextRow.packageNo);
+      const dPkg = (hasPkg ? 1 : 0) - (hadPkg ? 1 : 0);
+      if (dQty === 0 && dWeight === 0 && dAmt === 0 && dPkg === 0) return;
+
+      const acc = totalsAccRef.current;
+      acc.totalQuantity += dQty;
+      acc.totalWeightKg += dWeight;
+      acc.totalAmount += dAmt;
+      acc.packageCount += dPkg;
+      setFormTotals({
+        totalQuantity: roundQty(acc.totalQuantity),
+        totalWeightKg: Math.round(acc.totalWeightKg * 100) / 100,
+        totalAmount: Math.round(acc.totalAmount * 100) / 100,
+        packageCount: acc.packageCount
+      });
+    },
+    []
+  );
+
+  const resetItemsBaseline = useCallback(
+    (items: InboundItemDetail[]) => {
+      initialItemsRef.current = items;
+      const byId = new Map<string, InboundItemDetail>();
+      for (let i = 0; i < items.length; i++) {
+        byId.set(items[i].id, items[i]);
+      }
+      initialItemByIdRef.current = byId;
+      dirtyItemIdsRef.current.clear();
+      structuralItemsDirtyRef.current = false;
+      liveRowEditsRef.current.clear();
+      liveHeaderRef.current = {};
+      setItemsDirty(false);
+      setBlankCodeNamedCount(countBlankCodeNamedRows(items));
+      syncTotalsFromItems(items);
+    },
+    [syncTotalsFromItems]
+  );
+
+  const clearDirtyBaselines = useCallback(() => {
+    initialHeaderSnapshotRef.current = null;
+    initialItemsRef.current = [];
+    initialItemByIdRef.current.clear();
+    dirtyItemIdsRef.current.clear();
+    structuralItemsDirtyRef.current = false;
+    liveRowEditsRef.current.clear();
+    liveHeaderRef.current = {};
+    setItemsDirty(false);
+  }, []);
+
+  const syncItemDirtyForRow = useCallback((nextRow: InboundItemDetail) => {
+    if (structuralItemsDirtyRef.current) return;
+    const orig = initialItemByIdRef.current.get(nextRow.id);
+    if (!orig || !areInboundItemsEqual(orig, nextRow)) {
+      dirtyItemIdsRef.current.add(nextRow.id);
+    } else {
+      dirtyItemIdsRef.current.delete(nextRow.id);
+    }
+    const nextDirty = dirtyItemIdsRef.current.size > 0;
+    setItemsDirty((prev) => (prev !== nextDirty ? nextDirty : prev));
+  }, []);
+
+  const recomputeStructuralItemsDirty = useCallback((nextItems: readonly InboundItemDetail[]) => {
+    const initial = initialItemsRef.current;
+    if (nextItems.length !== initial.length) {
+      structuralItemsDirtyRef.current = true;
+      setItemsDirty((prev) => (prev ? prev : true));
+      return;
+    }
+    const dirtySet = new Set<string>();
+    for (let i = 0; i < nextItems.length; i++) {
+      if (nextItems[i].id !== initial[i].id) {
+        structuralItemsDirtyRef.current = true;
+        setItemsDirty((prev) => (prev ? prev : true));
+        return;
+      }
+      if (!areInboundItemsEqual(initial[i], nextItems[i])) {
+        dirtySet.add(nextItems[i].id);
+      }
+    }
+    structuralItemsDirtyRef.current = false;
+    dirtyItemIdsRef.current = dirtySet;
+    const nextDirty = dirtySet.size > 0;
+    setItemsDirty((prev) => (prev !== nextDirty ? nextDirty : prev));
+  }, []);
+
+  const syncDerivedForBatchItems = useCallback(
+    (nextItems: InboundItemDetail[]) => {
+      recomputeStructuralItemsDirty(nextItems);
+      setBlankCodeNamedCount(countBlankCodeNamedRows(nextItems));
+      syncTotalsFromItems(nextItems);
+    },
+    [recomputeStructuralItemsDirty, syncTotalsFromItems]
+  );
+
+  const handleLiveRowEdit = useCallback(
+    (rowId: string, field: keyof InboundItemDetail, value: any) => {
+      let patch = liveRowEditsRef.current.get(rowId);
+      if (!patch) {
+        patch = {};
+        liveRowEditsRef.current.set(rowId, patch);
+      }
+      (patch as Record<string, any>)[field] = value;
+    },
+    []
   );
 
   // Theo dõi thay đổi từ StorageService khi modal đang mở để giữ danh sách tham chiếu luôn mới
@@ -316,8 +747,9 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
       setQuickCatalogQuery('');
       setIsQuickCatalogOpen(false);
       setFormItems(initialItems);
+      resetItemsBaseline(initialItems);
 
-      initialFormSnapshotRef.current = computeInboundFormSnapshot({
+      initialHeaderSnapshotRef.current = computeInboundHeaderSnapshot({
         receiptCode: '',
         receiptDate: todayDate,
         selectedWarehouseId: initialWhId,
@@ -334,8 +766,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
         formShipment: '',
         formPackingListNo: '',
         formDriverVehicle: '',
-        formStorageLocation: '',
-        formItems: initialItems
+        formStorageLocation: ''
       });
       return;
     }
@@ -485,8 +916,9 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
     setQuickCatalogQuery('');
     setIsQuickCatalogOpen(false);
     setFormItems(initialItems);
+    resetItemsBaseline(initialItems);
 
-    initialFormSnapshotRef.current = computeInboundFormSnapshot({
+    initialHeaderSnapshotRef.current = computeInboundHeaderSnapshot({
       receiptCode: rcp.receiptCode || '',
       receiptDate: initialDate,
       selectedWarehouseId: initialWhId,
@@ -503,10 +935,9 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
       formShipment: initialShipment,
       formPackingListNo: initialPackingListNo,
       formDriverVehicle: initialDriverVehicle,
-      formStorageLocation: initialStorageLocation,
-      formItems: initialItems
+      formStorageLocation: initialStorageLocation
     });
-  }, [isOpen, editingReceipt, currentUser]);
+  }, [isOpen, editingReceipt, currentUser, resetItemsBaseline]);
 
   const materialMap = useMemo(() => {
     const map = new Map<string, MaterialItem>();
@@ -527,6 +958,23 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
     }
     return map;
   }, [materials]);
+
+  const materialMapRef = useRef(materialMap);
+  materialMapRef.current = materialMap;
+  const materialNameMapRef = useRef(materialNameMap);
+  materialNameMapRef.current = materialNameMap;
+  const warehousesRef = useRef(warehouses);
+  warehousesRef.current = warehouses;
+  const authorizedWarehousesRef = useRef(authorizedWarehouses);
+  authorizedWarehousesRef.current = authorizedWarehouses;
+  const isAdminRef = useRef(isAdmin);
+  isAdminRef.current = isAdmin;
+  const selectedWarehouseIdRef = useRef(selectedWarehouseId);
+  selectedWarehouseIdRef.current = selectedWarehouseId;
+  const formCategoryRef = useRef(formCategory);
+  formCategoryRef.current = formCategory;
+  const receiptsRef = useRef(receipts);
+  receiptsRef.current = receipts;
 
   // Tự động nhảy sang số phiếu kế tiếp theo Kho đang chọn & Ngày/Tháng/Năm lập phiếu
   useEffect(() => {
@@ -582,9 +1030,9 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
     receiptDate
   ]);
 
-  const currentFormSnapshot = useMemo(() => {
+  const currentHeaderSnapshot = useMemo(() => {
     if (!isOpen) return '';
-    return computeInboundFormSnapshot({
+    return computeInboundHeaderSnapshot({
       receiptCode: editingReceipt || isCodeManuallyEdited ? receiptCode : '',
       receiptDate,
       selectedWarehouseId,
@@ -601,8 +1049,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
       formShipment,
       formPackingListNo,
       formDriverVehicle,
-      formStorageLocation,
-      formItems
+      formStorageLocation
     });
   }, [
     isOpen,
@@ -624,19 +1071,48 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
     formShipment,
     formPackingListNo,
     formDriverVehicle,
-    formStorageLocation,
-    formItems
+    formStorageLocation
   ]);
+
+  const hasLiveUnsavedChanges = () => {
+    if (!isOpen) return false;
+    if (itemsDirty || liveRowEditsRef.current.size > 0) return true;
+    const live = liveHeaderRef.current;
+    const liveSnap = computeInboundHeaderSnapshot({
+      receiptCode:
+        editingReceipt || isCodeManuallyEdited
+          ? live.receiptCode ?? receiptCode
+          : '',
+      receiptDate,
+      selectedWarehouseId,
+      formDepartmentName: live.formDepartmentName ?? formDepartmentName,
+      formDeliverer: live.formDeliverer ?? formDeliverer,
+      formContractNo: live.formContractNo ?? formContractNo,
+      formRequestNo: live.formRequestNo ?? formRequestNo,
+      formNotes: live.formNotes ?? formNotes,
+      formCategory: live.formCategory ?? formCategory,
+      formInboundType,
+      formAttachedDocs: live.formAttachedDocs ?? formAttachedDocs,
+      formSupplier: live.formSupplier ?? formSupplier,
+      formManufacturer: live.formManufacturer ?? formManufacturer,
+      formShipment: live.formShipment ?? formShipment,
+      formPackingListNo: live.formPackingListNo ?? formPackingListNo,
+      formDriverVehicle: live.formDriverVehicle ?? formDriverVehicle,
+      formStorageLocation: live.formStorageLocation ?? formStorageLocation
+    });
+    return hasFormSnapshotChanged(initialHeaderSnapshotRef.current, liveSnap);
+  };
 
   const isFormDirty = useMemo(
     () =>
       isOpen &&
-      hasFormSnapshotChanged(initialFormSnapshotRef.current, currentFormSnapshot),
-    [isOpen, currentFormSnapshot]
+      (itemsDirty ||
+        hasFormSnapshotChanged(initialHeaderSnapshotRef.current, currentHeaderSnapshot)),
+    [isOpen, itemsDirty, currentHeaderSnapshot]
   );
 
   const closeFormModalImmediately = () => {
-    initialFormSnapshotRef.current = null;
+    clearDirtyBaselines();
     onClose();
   };
 
@@ -654,7 +1130,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
     : 'Lập Phiếu Nhập Kho Mới';
 
   const handleRequestCloseFormModal = () => {
-    if (isFormDirty) {
+    if (isFormDirty || hasLiveUnsavedChanges()) {
       requestClose({
         title: formModalGuardTitle,
         trigger: 'close',
@@ -685,6 +1161,17 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
   }, [materials, receipts]);
 
   const logisticsSuggestions = useMemo(() => {
+    if (!isOpen) {
+      return {
+        suppliers: [] as string[],
+        deliverers: [] as string[],
+        manufacturers: [] as string[],
+        storageLocations: [] as string[],
+        packingLists: [] as string[],
+        shipments: [] as string[],
+        vehicles: [] as string[]
+      };
+    }
     const suppliersMap = new Map<string, string>();
     const deliverersMap = new Map<string, string>();
     const manufacturersMap = new Map<string, string>();
@@ -744,16 +1231,6 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
       }
     }
 
-    for (let i = 0; i < formItems.length; i++) {
-      const it = formItems[i];
-      if (!it) continue;
-      addMeta(suppliersMap, it.supplier);
-      addMeta(manufacturersMap, it.manufacturer);
-      addMeta(packingListsMap, it.packingListNo);
-      addMeta(shipmentsMap, it.shipment);
-      addLocations(it.storageLocation);
-    }
-
     const toSortedList = (map: Map<string, string>) =>
       Array.from(map.values())
         .sort((a, b) => a.localeCompare(b, 'vi'))
@@ -768,18 +1245,21 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
       shipments: toSortedList(shipmentsMap),
       vehicles: toSortedList(vehiclesMap)
     };
-  }, [materials, receipts, formItems]);
+  }, [isOpen, materials, receipts]);
 
   const handleApplyStorageLocationToAll = () => {
-    const loc = formStorageLocation.trim();
+    const loc = (liveHeaderRef.current.formStorageLocation ?? formStorageLocation).trim();
     if (!loc) {
       showPasteNotice('Vui lòng nhập hoặc chọn Vị trí lưu kho trước khi áp dụng cho tất cả dòng.');
       return;
     }
-    if (formItems.length === 0) return;
-    setFormItems((prev) => prev.map((it) => ({ ...it, storageLocation: loc })));
+    const prev = formItemsRef.current;
+    if (prev.length === 0) return;
+    const next = prev.map((it) => ({ ...it, storageLocation: loc }));
+    setFormItems(next);
+    recomputeStructuralItemsDirty(next);
     showPasteNotice(
-      `Đã áp dụng vị trí lưu kho "${loc}" cho toàn bộ ${formItems.length.toLocaleString('vi-VN')} dòng vật tư.`
+      `Đã áp dụng vị trí lưu kho "${loc}" cho toàn bộ ${next.length.toLocaleString('vi-VN')} dòng vật tư.`
     );
   };
 
@@ -815,52 +1295,53 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
   useEffect(() => {
     if (!isOpen || autoCodedRowIdsRef.current.size === 0) return;
     const autoIds = autoCodedRowIdsRef.current;
+    const prev = formItemsRef.current;
+    const hasAnyAutoRow = prev.some((it) => autoIds.has(it.id) && it.materialName.trim().length > 0);
+    if (!hasAnyAutoRow) return;
+
     const wh = getActiveFormWarehouse();
     const headerCat = formCategory.trim();
+    const usedCodes = collectAllUsedCodesForForm(prev, autoIds);
+    const nameToCode = new Map<string, string>();
+    for (const row of prev) {
+      if (autoIds.has(row.id)) continue;
+      const nKey = normalizeMaterialNameLookupKey(row.materialName);
+      const cVal = cleanMaterialCode(row.materialCode);
+      if (nKey && cVal && !nameToCode.has(nKey)) {
+        nameToCode.set(nKey, cVal);
+      }
+    }
 
-    setFormItems((prev) => {
-      const hasAnyAutoRow = prev.some((it) => autoIds.has(it.id) && it.materialName.trim().length > 0);
-      if (!hasAnyAutoRow) return prev;
+    let changed = false;
+    const next = prev.map((it) => {
+      if (!autoIds.has(it.id)) return it;
+      const cleanName = cleanMaterialText(it.materialName);
+      if (!cleanName) return it;
 
-      const usedCodes = collectAllUsedCodesForForm(prev, autoIds);
-      const nameToCode = new Map<string, string>();
-      for (const row of prev) {
-        if (autoIds.has(row.id)) continue;
-        const nKey = normalizeMaterialNameLookupKey(row.materialName);
-        const cVal = cleanMaterialCode(row.materialCode);
-        if (nKey && cVal && !nameToCode.has(nKey)) {
-          nameToCode.set(nKey, cVal);
-        }
+      const nameKey = normalizeMaterialNameLookupKey(cleanName);
+      let nextCode = nameToCode.get(nameKey);
+      if (!nextCode) {
+        const effCat = (it.category || '').trim() || headerCat;
+        nextCode = generateSequentialMaterialCode({
+          usedCodes,
+          warehouse: wh,
+          category: effCat
+        });
+        nameToCode.set(nameKey, nextCode);
       }
 
-      let changed = false;
-      const next = prev.map((it) => {
-        if (!autoIds.has(it.id)) return it;
-        const cleanName = cleanMaterialText(it.materialName);
-        if (!cleanName) return it;
-
-        const nameKey = normalizeMaterialNameLookupKey(cleanName);
-        let nextCode = nameToCode.get(nameKey);
-        if (!nextCode) {
-          const effCat = (it.category || '').trim() || headerCat;
-          nextCode = generateSequentialMaterialCode({
-            usedCodes,
-            warehouse: wh,
-            category: effCat
-          });
-          nameToCode.set(nameKey, nextCode);
-        }
-
-        if (nextCode !== it.materialCode) {
-          changed = true;
-          return { ...it, materialCode: nextCode };
-        }
-        return it;
-      });
-
-      return changed ? next : prev;
+      if (nextCode !== it.materialCode) {
+        changed = true;
+        return { ...it, materialCode: nextCode };
+      }
+      return it;
     });
-  }, [selectedWarehouseId, formCategory, isOpen]);
+
+    if (changed) {
+      setFormItems(next);
+      syncDerivedForBatchItems(next);
+    }
+  }, [selectedWarehouseId, formCategory, isOpen, syncDerivedForBatchItems]);
 
   const createBlankInboundItem = (idxOffset = 0): InboundItemDetail => ({
     id: `in-item-${Date.now()}-${idxOffset}-${Math.random().toString(36).substring(2, 6)}`,
@@ -928,20 +1409,26 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
 
   const addItemRow = () => {
     setFormItemSearch('');
-    setFormItems((prev) => {
-      const next = [...prev, createBlankInboundItem(prev.length)];
-      setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
-      return next;
-    });
+    const prev = formItemsRef.current;
+    const next = [...prev, createBlankInboundItem(prev.length)];
+    setFormItems(next);
+    setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
+    syncDerivedForBatchItems(next);
   };
 
-  const removeItemRow = (idx: number) => {
-    const removed = formItemsRef.current[idx];
-    if (removed) {
+  const removeItemRow = useCallback(
+    (idx: number) => {
+      const prev = formItemsRef.current;
+      const removed = prev[idx];
+      if (!removed) return;
       autoCodedRowIdsRef.current.delete(removed.id);
-    }
-    setFormItems((prev) => prev.filter((_, i) => i !== idx));
-  };
+      liveRowEditsRef.current.delete(removed.id);
+      const next = prev.filter((_, i) => i !== idx);
+      setFormItems(next);
+      syncDerivedForBatchItems(next);
+    },
+    [syncDerivedForBatchItems]
+  );
 
   const showPasteNotice = (message: string) => {
     setPasteNotice(message);
@@ -954,60 +1441,82 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
     }, 6500);
   };
 
-  const generateCodeForRowById = (
-    rowId: string,
-    options?: { forceNew?: boolean }
-  ) => {
-    const snapshot = formItemsRef.current;
-    const targetRow = snapshot.find((it) => it.id === rowId);
-    if (!targetRow) return;
+  const generateCodeForRowById = useCallback(
+    (rowId: string, options?: { forceNew?: boolean }) => {
+      const snapshot = formItemsRef.current;
+      const rowIdx = snapshot.findIndex((it) => it.id === rowId);
+      if (rowIdx === -1) return;
+      const targetRow = snapshot[rowIdx];
 
-    const cleanName = cleanMaterialText(targetRow.materialName);
-    const nameKey = normalizeMaterialNameLookupKey(cleanName);
+      const applyCodeToRow = (nextCode: string) => {
+        const copy = [...snapshot];
+        const nextRow = { ...targetRow, materialCode: nextCode };
+        copy[rowIdx] = nextRow;
+        setFormItems(copy);
+        syncItemDirtyForRow(nextRow);
+        const delta =
+          (isBlankCodeNamedRow(nextRow) ? 1 : 0) - (isBlankCodeNamedRow(targetRow) ? 1 : 0);
+        if (delta !== 0) {
+          setBlankCodeNamedCount((c) => Math.max(0, c + delta));
+        }
+      };
 
-    if (!options?.forceNew && nameKey) {
-      const catalogMatch = materialNameMap.get(nameKey);
-      if (catalogMatch?.code) {
-        setFormItems((prev) =>
-          prev.map((it) => (it.id === rowId ? { ...it, materialCode: catalogMatch.code } : it))
+      const cleanName = cleanMaterialText(targetRow.materialName);
+      const nameKey = normalizeMaterialNameLookupKey(cleanName);
+
+      if (!options?.forceNew && nameKey) {
+        const catalogMatch = materialNameMapRef.current.get(nameKey);
+        if (catalogMatch?.code) {
+          applyCodeToRow(catalogMatch.code);
+          autoCodedRowIdsRef.current.delete(rowId);
+          return;
+        }
+
+        const sameNameRow = snapshot.find(
+          (it) =>
+            it.id !== rowId &&
+            cleanMaterialCode(it.materialCode).length > 0 &&
+            normalizeMaterialNameLookupKey(it.materialName) === nameKey
         );
-        autoCodedRowIdsRef.current.delete(rowId);
-        return;
+        if (sameNameRow) {
+          applyCodeToRow(cleanMaterialCode(sameNameRow.materialCode));
+          autoCodedRowIdsRef.current.add(rowId);
+          setFormError('');
+          return;
+        }
       }
 
-      const sameNameRow = snapshot.find(
-        (it) =>
-          it.id !== rowId &&
-          cleanMaterialCode(it.materialCode).length > 0 &&
-          normalizeMaterialNameLookupKey(it.materialName) === nameKey
-      );
-      if (sameNameRow) {
-        setFormItems((prev) =>
-          prev.map((it) =>
-            it.id === rowId ? { ...it, materialCode: cleanMaterialCode(sameNameRow.materialCode) } : it
-          )
-        );
-        autoCodedRowIdsRef.current.add(rowId);
-        setFormError('');
-        return;
-      }
-    }
+      const usedCodes = collectUsedMaterialCodeKeys({
+        materials: StorageService.getMaterials(),
+        inbounds: receiptsRef.current,
+        outbounds: StorageService.getOutboundReceipts(),
+        osd: StorageService.getOsdReceipts(),
+        extraCodes: snapshot
+          .filter((it) => it.id !== rowId)
+          .map((it) => it.materialCode)
+      });
+      const activeWhList = isAdminRef.current
+        ? warehousesRef.current
+        : authorizedWarehousesRef.current;
+      const wh =
+        activeWhList.find((w) => w.id === selectedWarehouseIdRef.current) ||
+        warehousesRef.current.find((w) => w.id === selectedWarehouseIdRef.current) ||
+        activeWhList[0] ||
+        warehousesRef.current[0];
+      const effectiveCategory =
+        (targetRow.category || '').trim() || formCategoryRef.current.trim();
+      const generatedCode = generateSequentialMaterialCode({
+        usedCodes,
+        warehouse: wh,
+        category: effectiveCategory
+      });
 
-    const usedCodes = collectAllUsedCodesForForm(snapshot, rowId);
-    const wh = getActiveFormWarehouse();
-    const effectiveCategory = (targetRow.category || '').trim() || formCategory.trim();
-    const generatedCode = generateSequentialMaterialCode({
-      usedCodes,
-      warehouse: wh,
-      category: effectiveCategory
-    });
-
-    setFormItems((prev) =>
-      prev.map((it) => (it.id === rowId ? { ...it, materialCode: generatedCode } : it))
-    );
-    autoCodedRowIdsRef.current.add(rowId);
-    setFormError('');
-  };
+      applyCodeToRow(generatedCode);
+      autoCodedRowIdsRef.current.add(rowId);
+      setFormError('');
+    },
+    [syncItemDirtyForRow]
+  );
 
   const generateCodesForBlankRows = (
     itemsSnapshot?: InboundItemDetail[],
@@ -1069,13 +1578,14 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
     }
 
     if (resolvedById.size > 0) {
-      setFormItems((prev) =>
-        prev.map((it) => {
-          const generated = resolvedById.get(it.id);
-          if (!generated || it.materialCode.trim()) return it;
-          return { ...it, materialCode: generated };
-        })
-      );
+      const next = sourceItems.map((it) => {
+        const generated = resolvedById.get(it.id);
+        if (!generated || it.materialCode.trim()) return it;
+        return { ...it, materialCode: generated };
+      });
+      setFormItems(next);
+      recomputeStructuralItemsDirty(next);
+      setBlankCodeNamedCount(countBlankCodeNamedRows(next));
       setFormError('');
       if (newlyGeneratedCount > 0 && !options?.silentIfNone) {
         showPasteNotice(
@@ -1087,43 +1597,57 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
     return resolvedById;
   };
 
-  const handleAutoGenerateRowMaterialCode = (rowIdx: number) => {
-    const row = formItemsRef.current[rowIdx];
-    if (!row) return;
-    generateCodeForRowById(row.id, { forceNew: true });
-  };
+  const handleAutoGenerateRowMaterialCode = useCallback(
+    (rowIdx: number) => {
+      const row = formItemsRef.current[rowIdx];
+      if (!row) return;
+      generateCodeForRowById(row.id, { forceNew: true });
+    },
+    [generateCodeForRowById]
+  );
 
-  const updateItemRow = (idx: number, field: keyof InboundItemDetail, val: any) => {
-    setFormItems((prev) => {
-      const copy = [...prev];
+  const updateItemRow = useCallback(
+    (idx: number, field: keyof InboundItemDetail, val: any) => {
+      const prev = formItemsRef.current;
       const prevRow = prev[idx];
-      if (!prevRow) return prev;
-      copy[idx] = { ...prevRow, [field]: val };
+      if (!prevRow) return;
+
+      const livePatch = liveRowEditsRef.current.get(prevRow.id);
+      if (livePatch && field in livePatch) {
+        delete (livePatch as Record<string, any>)[field];
+        if (Object.keys(livePatch).length === 0) {
+          liveRowEditsRef.current.delete(prevRow.id);
+        }
+      }
+
+      const nextRow: InboundItemDetail = { ...prevRow, [field]: val };
+      const curMaterialMap = materialMapRef.current;
+      const curMaterialNameMap = materialNameMapRef.current;
 
       if (field === 'materialCode') {
         const nextCode = cleanMaterialCode(String(val || ''));
         if (nextCode) {
           autoCodedRowIdsRef.current.delete(prevRow.id);
         }
-        const found = materialMap.get(normKey(nextCode));
+        const found = curMaterialMap.get(normKey(nextCode));
         if (found) {
-          copy[idx].materialName = found.name;
-          copy[idx].unit = found.unit || copy[idx].unit;
+          nextRow.materialName = found.name;
+          nextRow.unit = found.unit || nextRow.unit;
           if (found.category && !isPlaceholderCategoryValue(found.category)) {
-            copy[idx].category = found.category;
+            nextRow.category = found.category;
           }
-          if (found.drawingNo && found.drawingNo !== 'N/A') copy[idx].drawingNo = found.drawingNo;
+          if (found.drawingNo && found.drawingNo !== 'N/A') nextRow.drawingNo = found.drawingNo;
           if (found.manufacturer && found.manufacturer !== 'N/A') {
-            copy[idx].manufacturer = found.manufacturer;
+            nextRow.manufacturer = found.manufacturer;
           }
-          if (found.supplier && found.supplier !== 'N/A') copy[idx].supplier = found.supplier;
-          if (found.packageNo && found.packageNo !== 'N/A' && !copy[idx].packageNo) {
-            copy[idx].packageNo = found.packageNo;
-            copy[idx].packageName = `Kiện ${found.packageNo}`;
+          if (found.supplier && found.supplier !== 'N/A') nextRow.supplier = found.supplier;
+          if (found.packageNo && found.packageNo !== 'N/A' && !nextRow.packageNo) {
+            nextRow.packageNo = found.packageNo;
+            nextRow.packageName = `Kiện ${found.packageNo}`;
           }
-          if (found.unitWeightKg && copy[idx].quantity) {
-            copy[idx].weightKg =
-              Math.round(found.unitWeightKg * roundQty(copy[idx].quantity) * 100) / 100;
+          if (found.unitWeightKg && nextRow.quantity) {
+            nextRow.weightKg =
+              Math.round(found.unitWeightKg * roundQty(nextRow.quantity) * 100) / 100;
           }
         }
       }
@@ -1136,120 +1660,211 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
 
         if (canAutoFillCode) {
           const nameKey = normalizeMaterialNameLookupKey(cleanName);
-          const catByName = nameKey ? materialNameMap.get(nameKey) : undefined;
+          const catByName = nameKey ? curMaterialNameMap.get(nameKey) : undefined;
 
           if (catByName) {
-            copy[idx].materialCode = catByName.code;
-            if (!copy[idx].unit.trim() && catByName.unit) copy[idx].unit = catByName.unit;
-            if (catByName.packageNo && catByName.packageNo !== 'N/A' && !copy[idx].packageNo) {
-              copy[idx].packageNo = catByName.packageNo;
-              copy[idx].packageName = `Kiện ${catByName.packageNo}`;
+            nextRow.materialCode = catByName.code;
+            if (!nextRow.unit.trim() && catByName.unit) nextRow.unit = catByName.unit;
+            if (catByName.packageNo && catByName.packageNo !== 'N/A' && !nextRow.packageNo) {
+              nextRow.packageNo = catByName.packageNo;
+              nextRow.packageName = `Kiện ${catByName.packageNo}`;
             }
-            if (catByName.drawingNo && catByName.drawingNo !== 'N/A' && !copy[idx].drawingNo) {
-              copy[idx].drawingNo = catByName.drawingNo;
+            if (catByName.drawingNo && catByName.drawingNo !== 'N/A' && !nextRow.drawingNo) {
+              nextRow.drawingNo = catByName.drawingNo;
             }
             autoCodedRowIdsRef.current.delete(prevRow.id);
-          } else if (!cleanName) {
-            if (autoCodedRowIdsRef.current.has(prevRow.id)) {
-              copy[idx].materialCode = '';
-              autoCodedRowIdsRef.current.delete(prevRow.id);
-            }
-          } else {
-            const sameNameRow = copy.find(
-              (other, otherIdx) =>
-                otherIdx !== idx &&
-                cleanMaterialCode(other.materialCode).length > 0 &&
-                normalizeMaterialNameLookupKey(other.materialName) === nameKey
-            );
-            if (sameNameRow) {
-              copy[idx].materialCode = cleanMaterialCode(sameNameRow.materialCode);
-              autoCodedRowIdsRef.current.add(prevRow.id);
-            } else if (!prevRow.materialCode.trim()) {
-              const usedCodes = collectAllUsedCodesForForm(copy, prevRow.id);
-              const wh = getActiveFormWarehouse();
-              const effCat = (copy[idx].category || '').trim() || formCategory.trim();
-              copy[idx].materialCode = generateSequentialMaterialCode({
-                usedCodes,
-                warehouse: wh,
-                category: effCat
-              });
-              autoCodedRowIdsRef.current.add(prevRow.id);
-            }
+          } else if (!cleanName && autoCodedRowIdsRef.current.has(prevRow.id)) {
+            nextRow.materialCode = '';
+            autoCodedRowIdsRef.current.delete(prevRow.id);
           }
+          // Tra cứu trùng tên trong phiếu / sinh mã tự động sẽ chạy khi rời ô (onBlur)
+          // để tránh quét 50.000 dòng trong mỗi nhịp gõ phím.
         }
       }
 
       if (field === 'packageNo') {
         const nextPkg = String(val || '').trim();
-        copy[idx].packageName = nextPkg ? `Kiện ${nextPkg}` : '';
+        nextRow.packageName = nextPkg ? `Kiện ${nextPkg}` : '';
       }
 
       if (field === 'quantity') {
         const nextQty = Math.max(0, roundQty(val));
         const prevQty = roundQty(prevRow.quantity);
         const currW = Number(prevRow.weightKg) || 0;
-        const found = materialMap.get(normKey(copy[idx].materialCode));
+        const found = curMaterialMap.get(normKey(nextRow.materialCode));
         if (found && found.unitWeightKg && found.unitWeightKg > 0) {
           const prevAutoW = Math.round(found.unitWeightKg * prevQty * 100) / 100;
           if (currW === 0 || Math.abs(currW - prevAutoW) < 0.05) {
-            copy[idx].weightKg = Math.round(found.unitWeightKg * nextQty * 100) / 100;
+            nextRow.weightKg = Math.round(found.unitWeightKg * nextQty * 100) / 100;
           }
         }
       }
 
       if (field === 'quantity' || field === 'unitPrice') {
-        const qty = Math.max(0, roundQty(copy[idx].quantity));
-        const uPrice = Math.max(0, Number(copy[idx].unitPrice) || 0);
-        copy[idx].totalPrice = Math.round(qty * uPrice * 100) / 100;
+        const qty = Math.max(0, roundQty(nextRow.quantity));
+        const uPrice = Math.max(0, Number(nextRow.unitPrice) || 0);
+        nextRow.totalPrice = Math.round(qty * uPrice * 100) / 100;
       }
 
-      return copy;
-    });
-  };
+      const copy = [...prev];
+      copy[idx] = nextRow;
+      setFormItems(copy);
+      syncItemDirtyForRow(nextRow);
+
+      const blankDelta =
+        (isBlankCodeNamedRow(nextRow) ? 1 : 0) - (isBlankCodeNamedRow(prevRow) ? 1 : 0);
+      if (blankDelta !== 0) {
+        setBlankCodeNamedCount((c) => Math.max(0, c + blankDelta));
+      }
+
+      if (
+        field === 'quantity' ||
+        field === 'weightKg' ||
+        field === 'unitPrice' ||
+        field === 'totalPrice' ||
+        field === 'batchCode' ||
+        field === 'packageNo' ||
+        field === 'materialCode'
+      ) {
+        applyTotalsDeltaForRow(prevRow, nextRow);
+      }
+    },
+    [syncItemDirtyForRow, applyTotalsDeltaForRow]
+  );
+
+  const handleMaterialNameBlur = useCallback(
+    (idx: number) => {
+      const snapshot = formItemsRef.current;
+      const row = snapshot[idx];
+      if (!row) return;
+      const cleanName = cleanMaterialText(row.materialName);
+      if (!cleanName) return;
+      const canAutoFillCode =
+        !row.materialCode.trim() || autoCodedRowIdsRef.current.has(row.id);
+      if (!canAutoFillCode) return;
+
+      const nameKey = normalizeMaterialNameLookupKey(cleanName);
+      if (!nameKey || materialNameMapRef.current.has(nameKey)) return;
+
+      const sameNameRow = snapshot.find(
+        (other, otherIdx) =>
+          otherIdx !== idx &&
+          cleanMaterialCode(other.materialCode).length > 0 &&
+          normalizeMaterialNameLookupKey(other.materialName) === nameKey
+      );
+      if (sameNameRow) {
+        const nextCode = cleanMaterialCode(sameNameRow.materialCode);
+        if (nextCode === row.materialCode) return;
+        const copy = [...snapshot];
+        const nextRow = { ...row, materialCode: nextCode };
+        copy[idx] = nextRow;
+        autoCodedRowIdsRef.current.add(row.id);
+        setFormItems(copy);
+        syncItemDirtyForRow(nextRow);
+        const blankDelta =
+          (isBlankCodeNamedRow(nextRow) ? 1 : 0) - (isBlankCodeNamedRow(row) ? 1 : 0);
+        if (blankDelta !== 0) {
+          setBlankCodeNamedCount((c) => Math.max(0, c + blankDelta));
+        }
+        return;
+      }
+
+      if (!row.materialCode.trim()) {
+        const usedCodes = collectUsedMaterialCodeKeys({
+          materials: StorageService.getMaterials(),
+          inbounds: receiptsRef.current,
+          outbounds: StorageService.getOutboundReceipts(),
+          osd: StorageService.getOsdReceipts(),
+          extraCodes: snapshot
+            .filter((it) => it.id !== row.id)
+            .map((it) => it.materialCode)
+        });
+        const activeWhList = isAdminRef.current
+          ? warehousesRef.current
+          : authorizedWarehousesRef.current;
+        const wh =
+          activeWhList.find((w) => w.id === selectedWarehouseIdRef.current) ||
+          warehousesRef.current.find((w) => w.id === selectedWarehouseIdRef.current) ||
+          activeWhList[0] ||
+          warehousesRef.current[0];
+        const effCat = (row.category || '').trim() || formCategoryRef.current.trim();
+        const generatedCode = generateSequentialMaterialCode({
+          usedCodes,
+          warehouse: wh,
+          category: effCat
+        });
+        const copy = [...snapshot];
+        const nextRow = { ...row, materialCode: generatedCode };
+        copy[idx] = nextRow;
+        autoCodedRowIdsRef.current.add(row.id);
+        setFormItems(copy);
+        syncItemDirtyForRow(nextRow);
+        const blankDelta =
+          (isBlankCodeNamedRow(nextRow) ? 1 : 0) - (isBlankCodeNamedRow(row) ? 1 : 0);
+        if (blankDelta !== 0) {
+          setBlankCodeNamedCount((c) => Math.max(0, c + blankDelta));
+        }
+      }
+    },
+    [syncItemDirtyForRow]
+  );
+
+  const handleOpenCatalogForRow = useCallback((rowIdx: number) => {
+    setCatalogTargetRowIdx(rowIdx);
+    setCatalogSearch('');
+    setCatalogCategoryFilter('all');
+    setCatalogPage(1);
+    setIsCatalogModalOpen(true);
+  }, []);
 
   const applyCatalogMaterialToTargetOrAppend = (mat: MaterialItem, closeModalAfter = false) => {
-    if (catalogTargetRowIdx !== null && formItems[catalogTargetRowIdx]) {
-      const targetRow = formItems[catalogTargetRowIdx];
+    const prev = formItemsRef.current;
+    if (catalogTargetRowIdx !== null && prev[catalogTargetRowIdx]) {
+      const targetRow = prev[catalogTargetRowIdx];
       autoCodedRowIdsRef.current.delete(targetRow.id);
-      setFormItems((prev) => {
-        const copy = [...prev];
-        const prevRow = copy[catalogTargetRowIdx];
-        if (!prevRow) return prev;
-        const qty = Math.max(0, roundQty(prevRow.quantity || 1));
-        const uPrice = Math.max(0, Number(prevRow.unitPrice) || 0);
-        const autoW =
-          mat.unitWeightKg && mat.unitWeightKg > 0
-            ? Math.round(mat.unitWeightKg * qty * 100) / 100
-            : prevRow.weightKg;
-        const pkgNo =
-          prevRow.packageNo ||
-          (mat.packageNo && mat.packageNo !== 'N/A' ? mat.packageNo : '');
-        copy[catalogTargetRowIdx] = {
-          ...prevRow,
-          materialCode: mat.code,
-          materialName: mat.name,
-          unit: mat.unit || prevRow.unit || 'Ống',
-          packageNo: pkgNo,
-          packageName: pkgNo ? `Kiện ${pkgNo}` : prevRow.packageName,
-          drawingNo:
-            prevRow.drawingNo ||
-            (mat.drawingNo && mat.drawingNo !== 'N/A' ? mat.drawingNo : ''),
-          category:
-            prevRow.category ||
-            (mat.category && !isPlaceholderCategoryValue(mat.category) ? mat.category : ''),
-          manufacturer:
-            prevRow.manufacturer ||
-            (mat.manufacturer && !isPlaceholderMetaValue(mat.manufacturer)
-              ? mat.manufacturer
-              : ''),
-          supplier:
-            prevRow.supplier ||
-            (mat.supplier && !isPlaceholderMetaValue(mat.supplier) ? mat.supplier : ''),
-          weightKg: autoW,
-          totalPrice: Math.round(qty * uPrice * 100) / 100
-        };
-        return copy;
-      });
+      const qty = Math.max(0, roundQty(targetRow.quantity || 1));
+      const uPrice = Math.max(0, Number(targetRow.unitPrice) || 0);
+      const autoW =
+        mat.unitWeightKg && mat.unitWeightKg > 0
+          ? Math.round(mat.unitWeightKg * qty * 100) / 100
+          : targetRow.weightKg;
+      const pkgNo =
+        targetRow.packageNo ||
+        (mat.packageNo && mat.packageNo !== 'N/A' ? mat.packageNo : '');
+      const nextRow: InboundItemDetail = {
+        ...targetRow,
+        materialCode: mat.code,
+        materialName: mat.name,
+        unit: mat.unit || targetRow.unit || 'Ống',
+        packageNo: pkgNo,
+        packageName: pkgNo ? `Kiện ${pkgNo}` : targetRow.packageName,
+        drawingNo:
+          targetRow.drawingNo ||
+          (mat.drawingNo && mat.drawingNo !== 'N/A' ? mat.drawingNo : ''),
+        category:
+          targetRow.category ||
+          (mat.category && !isPlaceholderCategoryValue(mat.category) ? mat.category : ''),
+        manufacturer:
+          targetRow.manufacturer ||
+          (mat.manufacturer && !isPlaceholderMetaValue(mat.manufacturer)
+            ? mat.manufacturer
+            : ''),
+        supplier:
+          targetRow.supplier ||
+          (mat.supplier && !isPlaceholderMetaValue(mat.supplier) ? mat.supplier : ''),
+        weightKg: autoW,
+        totalPrice: Math.round(qty * uPrice * 100) / 100
+      };
+      const copy = [...prev];
+      copy[catalogTargetRowIdx] = nextRow;
+      setFormItems(copy);
+      syncItemDirtyForRow(nextRow);
+      applyTotalsDeltaForRow(targetRow, nextRow);
+      const blankDelta =
+        (isBlankCodeNamedRow(nextRow) ? 1 : 0) - (isBlankCodeNamedRow(targetRow) ? 1 : 0);
+      if (blankDelta !== 0) {
+        setBlankCodeNamedCount((c) => Math.max(0, c + blankDelta));
+      }
       setFormError('');
       setCatalogTargetRowIdx(null);
       setIsCatalogModalOpen(false);
@@ -1258,14 +1873,13 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
     }
 
     setFormItemSearch('');
-    setFormItems((prev) => {
-      const singleBlank =
-        prev.length === 1 && !prev[0].materialCode.trim() && !prev[0].materialName.trim();
-      const nextItem = buildInboundItemFromCatalog(mat, prev.length);
-      const next = singleBlank ? [{ ...nextItem, id: prev[0].id }] : [...prev, nextItem];
-      setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
-      return next;
-    });
+    const singleBlank =
+      prev.length === 1 && !prev[0].materialCode.trim() && !prev[0].materialName.trim();
+    const nextItem = buildInboundItemFromCatalog(mat, prev.length);
+    const next = singleBlank ? [{ ...nextItem, id: prev[0].id }] : [...prev, nextItem];
+    setFormItems(next);
+    setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
+    syncDerivedForBatchItems(next);
     setFormError('');
     setQuickCatalogQuery('');
     setIsQuickCatalogOpen(false);
@@ -1275,69 +1889,107 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
     onToast?.(`Đã thêm "${mat.code} - ${mat.name}" vào phiếu nhập kho!`);
   };
 
-  const executeExcelPasteAt = (
-    rawText: string,
-    startRowIndex: number,
-    startField: InboundPasteField
-  ): boolean => {
-    if (!shouldHandleBulkExcelPaste(rawText)) return false;
-    const grid = parseExcelClipboardGrid(rawText);
-    if (grid.length === 0) return false;
+  const executeExcelPasteAt = useCallback(
+    (
+      rawText: string,
+      startRowIndex: number,
+      startField: InboundPasteField
+    ): boolean => {
+      if (!shouldHandleBulkExcelPaste(rawText)) return false;
+      const grid = parseExcelClipboardGrid(rawText);
+      if (grid.length === 0) return false;
 
-    const result = applyExcelPasteToInboundItems({
-      existingItems: formItems,
-      startRowIndex,
-      startField,
-      grid,
-      createBlankRow: (idxOffset) => createBlankInboundItem(idxOffset),
-      findMaterialByCode: (code) => materialMap.get(normKey(code)),
-      findMaterialByName: (name) =>
-        materialNameMap.get(normalizeMaterialNameLookupKey(name))
-    });
+      const curMaterialMap = materialMapRef.current;
+      const curMaterialNameMap = materialNameMapRef.current;
 
-    if (result.pastedRowCount === 0) return false;
+      const result = applyExcelPasteToInboundItems({
+        existingItems: formItemsRef.current,
+        startRowIndex,
+        startField,
+        grid,
+        createBlankRow: (idxOffset) => ({
+          id: `in-item-${Date.now()}-${idxOffset}-${Math.random().toString(36).substring(2, 6)}`,
+          materialCode: '',
+          materialName: '',
+          unit: 'Ống',
+          batchCode: '',
+          packingListNo: (liveHeaderRef.current.formPackingListNo ?? formPackingListNo).trim(),
+          shipment: (liveHeaderRef.current.formShipment ?? formShipment).trim(),
+          packageNo: '',
+          packageName: '',
+          category: (liveHeaderRef.current.formCategory ?? formCategory).trim(),
+          drawingNo: '',
+          manufacturer: (liveHeaderRef.current.formManufacturer ?? formManufacturer).trim(),
+          supplier: (liveHeaderRef.current.formSupplier ?? formSupplier).trim(),
+          weightKg: 0,
+          quantity: 1,
+          unitPrice: 0,
+          totalPrice: 0,
+          storageLocation: (liveHeaderRef.current.formStorageLocation ?? formStorageLocation).trim(),
+          conditionNote: '',
+          note: ''
+        }),
+        findMaterialByCode: (code) => curMaterialMap.get(normKey(code)),
+        findMaterialByName: (name) =>
+          curMaterialNameMap.get(normalizeMaterialNameLookupKey(name))
+      });
 
-    setFormItems(result.items);
-    setFormError('');
-    if (formItemSearch.trim()) {
-      setFormItemSearch('');
-    }
-    const targetPage = Math.max(1, Math.ceil((startRowIndex + 1) / FORM_ITEM_PAGE_SIZE));
-    setFormItemPage(targetPage);
+      if (result.pastedRowCount === 0) return false;
 
-    const details: string[] = [];
-    if (result.addedRowCount > 0) {
-      details.push(`tự động thêm ${result.addedRowCount.toLocaleString('vi-VN')} dòng mới`);
-    }
-    if (result.matchedCatalogCount > 0) {
-      details.push(`khớp ${result.matchedCatalogCount.toLocaleString('vi-VN')} vật tư từ Danh mục`);
-    }
+      setFormItems(result.items);
+      syncDerivedForBatchItems(result.items);
+      setFormError('');
+      if (formItemSearch.trim()) {
+        setFormItemSearch('');
+      }
+      const targetPage = Math.max(1, Math.ceil((startRowIndex + 1) / FORM_ITEM_PAGE_SIZE));
+      setFormItemPage(targetPage);
 
-    const blankCodePastedCount = result.items.filter(
-      (it) => !it.materialCode.trim() && it.materialName.trim().length > 0
-    ).length;
-    if (blankCodePastedCount > 0) {
-      generateCodesForBlankRows(result.items, { silentIfNone: true });
-      details.push(`tự tạo mã cho ${blankCodePastedCount.toLocaleString('vi-VN')} vật tư mới`);
-    }
+      const details: string[] = [];
+      if (result.addedRowCount > 0) {
+        details.push(`tự động thêm ${result.addedRowCount.toLocaleString('vi-VN')} dòng mới`);
+      }
+      if (result.matchedCatalogCount > 0) {
+        details.push(`khớp ${result.matchedCatalogCount.toLocaleString('vi-VN')} vật tư từ Danh mục`);
+      }
 
-    const suffix = details.length > 0 ? ` (${details.join(' · ')})` : '';
-    showPasteNotice(
-      `Đã dán ${result.pastedRowCount.toLocaleString('vi-VN')} dòng từ Excel${suffix}.`
-    );
-    return true;
-  };
+      const blankCodePastedCount = countBlankCodeNamedRows(result.items);
+      if (blankCodePastedCount > 0) {
+        generateCodesForBlankRows(result.items, { silentIfNone: true });
+        details.push(`tự tạo mã cho ${blankCodePastedCount.toLocaleString('vi-VN')} vật tư mới`);
+      }
 
-  const handleItemCellPaste = (
-    e: React.ClipboardEvent<HTMLInputElement>,
-    realIdx: number,
-    field: InboundPasteField
-  ) => {
-    const rawText = e.clipboardData?.getData('text/plain') || '';
-    if (!shouldHandleBulkExcelPaste(rawText)) return;
-    e.preventDefault();
-    executeExcelPasteAt(rawText, realIdx, field);
-  };
+      const suffix = details.length > 0 ? ` (${details.join(' · ')})` : '';
+      showPasteNotice(
+        `Đã dán ${result.pastedRowCount.toLocaleString('vi-VN')} dòng từ Excel${suffix}.`
+      );
+      return true;
+    },
+    [
+      formPackingListNo,
+      formShipment,
+      formCategory,
+      formManufacturer,
+      formSupplier,
+      formStorageLocation,
+      formItemSearch,
+      syncDerivedForBatchItems
+    ]
+  );
+
+  const handleItemCellPaste = useCallback(
+    (
+      e: React.ClipboardEvent<HTMLInputElement>,
+      realIdx: number,
+      field: InboundPasteField
+    ) => {
+      const rawText = e.clipboardData?.getData('text/plain') || '';
+      if (!shouldHandleBulkExcelPaste(rawText)) return;
+      e.preventDefault();
+      executeExcelPasteAt(rawText, realIdx, field);
+    },
+    [executeExcelPasteAt]
+  );
 
   const handleQuickCatalogPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
     const rawText = e.clipboardData?.getData('text/plain') || '';
@@ -1378,12 +2030,48 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
 
   const handleSaveCreate = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmedCode = receiptCode.trim();
+    const liveH = liveHeaderRef.current;
+    const effReceiptCode = liveH.receiptCode ?? receiptCode;
+    const effDept = liveH.formDepartmentName ?? formDepartmentName;
+    const effDeliverer = liveH.formDeliverer ?? formDeliverer;
+    const effContractNo = liveH.formContractNo ?? formContractNo;
+    const effRequestNo = liveH.formRequestNo ?? formRequestNo;
+    const effNotes = liveH.formNotes ?? formNotes;
+    const effCategory = liveH.formCategory ?? formCategory;
+    const effAttachedDocs = liveH.formAttachedDocs ?? formAttachedDocs;
+    const effSupplier = liveH.formSupplier ?? formSupplier;
+    const effManufacturer = liveH.formManufacturer ?? formManufacturer;
+    const effShipment = liveH.formShipment ?? formShipment;
+    const effPackingListNo = liveH.formPackingListNo ?? formPackingListNo;
+    const effDriverVehicle = liveH.formDriverVehicle ?? formDriverVehicle;
+    const effStorageLocation = liveH.formStorageLocation ?? formStorageLocation;
+
+    const trimmedCode = effReceiptCode.trim();
     if (!trimmedCode) {
       setFormError('Số phiếu nhập không được để trống.');
       return;
     }
-    if (formItems.length === 0) {
+
+    let currentItems = formItemsRef.current;
+    if (liveRowEditsRef.current.size > 0) {
+      currentItems = currentItems.map((it) => {
+        const patch = liveRowEditsRef.current.get(it.id);
+        if (!patch) return it;
+        const merged: InboundItemDetail = { ...it, ...patch };
+        if ('packageNo' in patch) {
+          const pkg = String(patch.packageNo || '').trim();
+          merged.packageName = pkg ? `Kiện ${pkg}` : '';
+        }
+        if ('quantity' in patch || 'unitPrice' in patch) {
+          const qty = Math.max(0, roundQty(merged.quantity));
+          const uPrice = Math.max(0, Number(merged.unitPrice) || 0);
+          merged.totalPrice = Math.round(qty * uPrice * 100) / 100;
+        }
+        return merged;
+      });
+    }
+
+    if (currentItems.length === 0) {
       setFormError('Phiếu nhập phải có ít nhất một dòng vật tư.');
       return;
     }
@@ -1406,8 +2094,8 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
       return;
     }
 
-    for (let i = 0; i < formItems.length; i++) {
-      const it = formItems[i];
+    for (let i = 0; i < currentItems.length; i++) {
+      const it = currentItems[i];
       if (!it.materialName.trim()) {
         setFormError(`Dòng số ${i + 1}: Vui lòng nhập Tên vật tư.`);
         return;
@@ -1432,10 +2120,8 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
       return;
     }
 
-    let workingFormItems = formItems;
-    const hasBlankCodes = workingFormItems.some(
-      (it) => !it.materialCode.trim() && it.materialName.trim().length > 0
-    );
+    let workingFormItems = currentItems;
+    const hasBlankCodes = workingFormItems.some(isBlankCodeNamedRow);
     if (hasBlankCodes) {
       const resolvedMap = generateCodesForBlankRows(workingFormItems, { silentIfNone: true });
       workingFormItems = workingFormItems.map((it) => {
@@ -1451,15 +2137,15 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
       osd: StorageService.getOsdReceipts(),
       extraItems: workingFormItems,
       warehouse: wh,
-      defaultCategory: formCategory.trim()
+      defaultCategory: effCategory.trim()
     });
 
-    const headerSupplier = formSupplier.trim();
-    const headerMaker = formManufacturer.trim();
-    const headerCat = formCategory.trim();
-    const headerShipment = formShipment.trim();
-    const headerPl = formPackingListNo.trim();
-    const headerLoc = formStorageLocation.trim();
+    const headerSupplier = effSupplier.trim();
+    const headerMaker = effManufacturer.trim();
+    const headerCat = effCategory.trim();
+    const headerShipment = effShipment.trim();
+    const headerPl = effPackingListNo.trim();
+    const headerLoc = effStorageLocation.trim();
 
     const supplierChanged = editingReceipt
       ? headerSupplier !== initialEditSupplierRef.current
@@ -1495,7 +2181,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
           ? headerSupplier
           : itemSup && !isPlaceholderMetaValue(itemSup)
             ? itemSup
-            : headerSupplier || formDeliverer.trim() || 'N/A';
+            : headerSupplier || effDeliverer.trim() || 'N/A';
 
       const itemMaker = (it.manufacturer || '').trim();
       const effectiveMaker =
@@ -1542,10 +2228,10 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
     });
 
     const sums = sumInboundItems(normalizedItems);
-    const deptHeader = formDepartmentName.trim();
+    const deptHeader = effDept.trim();
     const editorName = currentUser?.fullName || 'Võ Dương Phú';
     const actorUserCode = getCurrentUserIdentifier(currentUser) || editorName;
-    const effectiveDeliverer = formDeliverer.trim() || headerSupplier || '';
+    const effectiveDeliverer = effDeliverer.trim() || headerSupplier || '';
     const effectiveSupplier = headerSupplier || effectiveDeliverer || 'Theo phiếu nhập';
 
     if (editingReceipt) {
@@ -1556,19 +2242,19 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
         warehouseId: wh?.id || editingReceipt.warehouseId || 'wh-01',
         warehouseName: wh?.name || editingReceipt.warehouseName || 'Kho Dự Án',
         departmentName: deptHeader,
-        contractNo: formContractNo.trim(),
-        requestNo: formRequestNo.trim(),
+        contractNo: effContractNo.trim(),
+        requestNo: effRequestNo.trim(),
         inboundType: formInboundType,
-        attachedDocs: formAttachedDocs.trim(),
+        attachedDocs: effAttachedDocs.trim(),
         supplier: effectiveSupplier,
         manufacturer: headerMaker || editingReceipt.manufacturer || '',
         shipment: headerShipment || editingReceipt.shipment || 'N/A',
         packingListNo: headerPl || editingReceipt.packingListNo || 'N/A',
         delivererName: effectiveDeliverer,
         receiverName: editingReceipt.receiverName || editorName,
-        driverVehicleNo: formDriverVehicle.trim(),
+        driverVehicleNo: effDriverVehicle.trim(),
         category: headerCat,
-        notes: formNotes.trim(),
+        notes: effNotes.trim(),
         items: normalizedItems,
         packageCount: sums.packageCount,
         totalQuantity: sums.totalQuantity,
@@ -1581,7 +2267,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
       };
 
       StorageService.updateInboundReceipt(editingReceipt.id, updatedReceipt);
-      initialFormSnapshotRef.current = null;
+      clearDirtyBaselines();
       const refreshed =
         StorageService.getInboundReceipts().find((r) => r.id === editingReceipt.id) ||
         StorageService.getInboundReceipts().find(
@@ -1601,19 +2287,19 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
       warehouseId: wh?.id || 'wh-01',
       warehouseName: wh?.name || 'Kho Dự Án',
       departmentName: deptHeader,
-      contractNo: formContractNo.trim(),
-      requestNo: formRequestNo.trim(),
+      contractNo: effContractNo.trim(),
+      requestNo: effRequestNo.trim(),
       inboundType: formInboundType,
-      attachedDocs: formAttachedDocs.trim(),
+      attachedDocs: effAttachedDocs.trim(),
       supplier: effectiveSupplier,
       manufacturer: headerMaker,
       shipment: headerShipment || 'N/A',
       packingListNo: headerPl || 'N/A',
       delivererName: effectiveDeliverer,
       receiverName: editorName,
-      driverVehicleNo: formDriverVehicle.trim(),
+      driverVehicleNo: effDriverVehicle.trim(),
       category: headerCat,
-      notes: formNotes.trim(),
+      notes: effNotes.trim(),
       items: normalizedItems,
       packageCount: sums.packageCount,
       totalQuantity: sums.totalQuantity,
@@ -1626,7 +2312,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
     };
 
     StorageService.addInboundReceipt(newReceipt);
-    initialFormSnapshotRef.current = null;
+    clearDirtyBaselines();
     onToast?.(`Đã lập phiếu nhập kho "${trimmedCode}" thành công!`, 'success');
     onSaved?.(newReceipt, 'create');
     onClose();
@@ -1705,6 +2391,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
   }, [isCatalogModalOpen, formItems]);
 
   const nonBlankFormItemsCount = useMemo(() => {
+    if (!isCatalogModalOpen) return 0;
     let count = 0;
     for (let i = 0; i < formItems.length; i++) {
       if (formItems[i].materialCode.trim() || formItems[i].materialName.trim()) {
@@ -1712,7 +2399,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
       }
     }
     return count;
-  }, [formItems]);
+  }, [isCatalogModalOpen, formItems]);
 
   const isAllCatalogPageSelected =
     pagedCatalogMaterials.length > 0 &&
@@ -1740,25 +2427,28 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
     }
     const targetKey = getCatalogItemMatchKey(mat);
     if (!targetKey) return;
-    const alreadySelected = formItems.some((it) => getCatalogItemMatchKey(it) === targetKey);
+    const prev = formItemsRef.current;
+    const alreadySelected = prev.some((it) => getCatalogItemMatchKey(it) === targetKey);
     if (alreadySelected) {
-      setFormItems((prev) => prev.filter((it) => getCatalogItemMatchKey(it) !== targetKey));
+      const next = prev.filter((it) => getCatalogItemMatchKey(it) !== targetKey);
+      setFormItems(next);
+      syncDerivedForBatchItems(next);
       return;
     }
     setFormItemSearch('');
-    setFormItems((prev) => {
-      const singleBlank =
-        prev.length === 1 && !prev[0].materialCode.trim() && !prev[0].materialName.trim();
-      const nextItem = buildInboundItemFromCatalog(mat, prev.length);
-      const next = singleBlank ? [{ ...nextItem, id: prev[0].id }] : [...prev, nextItem];
-      setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
-      return next;
-    });
+    const singleBlank =
+      prev.length === 1 && !prev[0].materialCode.trim() && !prev[0].materialName.trim();
+    const nextItem = buildInboundItemFromCatalog(mat, prev.length);
+    const next = singleBlank ? [{ ...nextItem, id: prev[0].id }] : [...prev, nextItem];
+    setFormItems(next);
+    setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
+    syncDerivedForBatchItems(next);
     setFormError('');
   };
 
   const toggleSelectCatalogPage = () => {
     if (pagedCatalogMaterials.length === 0) return;
+    const prev = formItemsRef.current;
 
     if (isAllCatalogPageSelected) {
       const pageKeys = new Set<string>();
@@ -1766,40 +2456,11 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
         const k = getCatalogItemMatchKey(pagedCatalogMaterials[i]);
         if (k) pageKeys.add(k);
       }
-      setFormItems((prev) => prev.filter((it) => !pageKeys.has(getCatalogItemMatchKey(it))));
+      const next = prev.filter((it) => !pageKeys.has(getCatalogItemMatchKey(it)));
+      setFormItems(next);
+      syncDerivedForBatchItems(next);
     } else {
       setFormItemSearch('');
-      setFormItems((prev) => {
-        const singleBlank =
-          prev.length === 1 && !prev[0].materialCode.trim() && !prev[0].materialName.trim();
-        const base = singleBlank ? [] : prev;
-        const existingKeys = new Set<string>();
-        for (let i = 0; i < base.length; i++) {
-          const k = getCatalogItemMatchKey(base[i]);
-          if (k) existingKeys.add(k);
-        }
-        const additions: InboundItemDetail[] = [];
-        for (let i = 0; i < pagedCatalogMaterials.length; i++) {
-          const mat = pagedCatalogMaterials[i];
-          const k = getCatalogItemMatchKey(mat);
-          if (k && !existingKeys.has(k)) {
-            existingKeys.add(k);
-            additions.push(buildInboundItemFromCatalog(mat, base.length + additions.length));
-          }
-        }
-        if (additions.length === 0) return prev;
-        const next = [...base, ...additions];
-        setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
-        return next;
-      });
-      setFormError('');
-    }
-  };
-
-  const selectAllFilteredCatalog = () => {
-    if (filteredCatalogMaterials.length === 0) return;
-    setFormItemSearch('');
-    setFormItems((prev) => {
       const singleBlank =
         prev.length === 1 && !prev[0].materialCode.trim() && !prev[0].materialName.trim();
       const base = singleBlank ? [] : prev;
@@ -1809,19 +2470,49 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
         if (k) existingKeys.add(k);
       }
       const additions: InboundItemDetail[] = [];
-      for (let i = 0; i < filteredCatalogMaterials.length; i++) {
-        const mat = filteredCatalogMaterials[i];
+      for (let i = 0; i < pagedCatalogMaterials.length; i++) {
+        const mat = pagedCatalogMaterials[i];
         const k = getCatalogItemMatchKey(mat);
         if (k && !existingKeys.has(k)) {
           existingKeys.add(k);
           additions.push(buildInboundItemFromCatalog(mat, base.length + additions.length));
         }
       }
-      if (additions.length === 0) return prev;
+      if (additions.length === 0) return;
       const next = [...base, ...additions];
+      setFormItems(next);
       setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
-      return next;
-    });
+      syncDerivedForBatchItems(next);
+      setFormError('');
+    }
+  };
+
+  const selectAllFilteredCatalog = () => {
+    if (filteredCatalogMaterials.length === 0) return;
+    setFormItemSearch('');
+    const prev = formItemsRef.current;
+    const singleBlank =
+      prev.length === 1 && !prev[0].materialCode.trim() && !prev[0].materialName.trim();
+    const base = singleBlank ? [] : prev;
+    const existingKeys = new Set<string>();
+    for (let i = 0; i < base.length; i++) {
+      const k = getCatalogItemMatchKey(base[i]);
+      if (k) existingKeys.add(k);
+    }
+    const additions: InboundItemDetail[] = [];
+    for (let i = 0; i < filteredCatalogMaterials.length; i++) {
+      const mat = filteredCatalogMaterials[i];
+      const k = getCatalogItemMatchKey(mat);
+      if (k && !existingKeys.has(k)) {
+        existingKeys.add(k);
+        additions.push(buildInboundItemFromCatalog(mat, base.length + additions.length));
+      }
+    }
+    if (additions.length === 0) return;
+    const next = [...base, ...additions];
+    setFormItems(next);
+    setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
+    syncDerivedForBatchItems(next);
     setFormError('');
   };
 
@@ -1832,40 +2523,55 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
       const k = getCatalogItemMatchKey(filteredCatalogMaterials[i]);
       if (k) filterKeys.add(k);
     }
-    setFormItems((prev) => prev.filter((it) => !filterKeys.has(getCatalogItemMatchKey(it))));
+    const next = formItemsRef.current.filter((it) => !filterKeys.has(getCatalogItemMatchKey(it)));
+    setFormItems(next);
+    syncDerivedForBatchItems(next);
   };
 
-  // Lọc & phân trang các dòng vật tư trong form
-  const indexedFormItems = useMemo(() => {
+  // Lọc & phân trang các dòng vật tư trong form (chỉ quét khi có từ khóa lọc)
+  const filteredItemIndices = useMemo<number[] | null>(() => {
     const searchTerms = buildNormalizedSearchTerms(formItemSearch);
-    const out: { item: InboundItemDetail; realIdx: number }[] = [];
+    if (!searchTerms) return null;
+    const out: number[] = [];
     for (let i = 0; i < formItems.length; i++) {
       const it = formItems[i];
-      if (searchTerms) {
-        const hit =
-          matchesSearchField(it.materialCode, searchTerms) ||
-          matchesSearchField(it.materialName, searchTerms) ||
-          matchesSearchField(it.packageNo, searchTerms) ||
-          matchesSearchField(it.batchCode, searchTerms) ||
-          matchesSearchField(it.drawingNo, searchTerms) ||
-          matchesSearchField(it.storageLocation, searchTerms) ||
-          matchesSearchField(it.note, searchTerms);
-        if (!hit) continue;
-      }
-      out.push({ item: it, realIdx: i });
+      const hit =
+        matchesSearchField(it.materialCode, searchTerms) ||
+        matchesSearchField(it.materialName, searchTerms) ||
+        matchesSearchField(it.packageNo, searchTerms) ||
+        matchesSearchField(it.batchCode, searchTerms) ||
+        matchesSearchField(it.drawingNo, searchTerms) ||
+        matchesSearchField(it.storageLocation, searchTerms) ||
+        matchesSearchField(it.note, searchTerms);
+      if (hit) out.push(i);
     }
     return out;
   }, [formItems, formItemSearch]);
 
-  const totalFormItemPages = Math.max(1, Math.ceil(indexedFormItems.length / FORM_ITEM_PAGE_SIZE));
+  const totalFilteredFormItems =
+    filteredItemIndices !== null ? filteredItemIndices.length : formItems.length;
+  const totalFormItemPages = Math.max(1, Math.ceil(totalFilteredFormItems / FORM_ITEM_PAGE_SIZE));
   const safeFormItemPage = Math.min(formItemPage, totalFormItemPages);
 
   const visibleFormItems = useMemo(() => {
     const start = (safeFormItemPage - 1) * FORM_ITEM_PAGE_SIZE;
-    return indexedFormItems.slice(start, start + FORM_ITEM_PAGE_SIZE);
-  }, [indexedFormItems, safeFormItemPage]);
-
-  const formTotals = useMemo(() => sumInboundItems(formItems), [formItems]);
+    const end = start + FORM_ITEM_PAGE_SIZE;
+    const out: { item: InboundItemDetail; realIdx: number }[] = [];
+    if (filteredItemIndices !== null) {
+      const sliceEnd = Math.min(end, filteredItemIndices.length);
+      for (let i = start; i < sliceEnd; i++) {
+        const realIdx = filteredItemIndices[i];
+        const item = formItems[realIdx];
+        if (item) out.push({ item, realIdx });
+      }
+    } else {
+      const sliceEnd = Math.min(end, formItems.length);
+      for (let i = start; i < sliceEnd; i++) {
+        out.push({ item: formItems[i], realIdx: i });
+      }
+    }
+    return out;
+  }, [formItems, filteredItemIndices, safeFormItemPage]);
 
   if (!isOpen) return null;
 
@@ -1954,6 +2660,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                                 ''
                             };
                           }
+                          delete liveHeaderRef.current.receiptCode;
                           setIsCodeManuallyEdited(false);
                           setReceiptCode(
                             generateNextInboundVoucherCode(latest, normDate, activeWh)
@@ -1966,12 +2673,19 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                         <span>Số kế tiếp</span>
                       </button>
                     </div>
-                    <input
+                    <SmoothInput
                       type="text"
+                      delayMs={120}
+                      flushOnBlur
+                      flushOnEnter
                       value={receiptCode}
-                      onChange={(e) => {
+                      onLiveChange={(val) => {
+                        liveHeaderRef.current.receiptCode = val;
+                      }}
+                      onValueChange={(val) => {
+                        delete liveHeaderRef.current.receiptCode;
                         setIsCodeManuallyEdited(true);
-                        setReceiptCode(e.target.value);
+                        setReceiptCode(val);
                       }}
                       placeholder={`PN-${deriveWarehouseAbbrev(warehouses.find((w) => w.id === selectedWarehouseId) || warehouses[0])}-${(receiptDate || '').slice(0, 4) || new Date().getFullYear()}-0001`}
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono font-bold text-blue-700 outline-none focus:border-blue-500"
@@ -1986,7 +2700,10 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                     <input
                       type="date"
                       value={receiptDate}
-                      onChange={(e) => setReceiptDate(e.target.value)}
+                      onChange={(e) => {
+                        delete liveHeaderRef.current.receiptCode;
+                        setReceiptDate(e.target.value);
+                      }}
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
                       required
                     />
@@ -1996,10 +2713,19 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                     <label className="block font-semibold text-slate-700 uppercase mb-1">
                       Bộ phận
                     </label>
-                    <input
+                    <SmoothInput
                       type="text"
+                      delayMs={120}
+                      flushOnBlur
+                      flushOnEnter
                       value={formDepartmentName}
-                      onChange={(e) => setFormDepartmentName(e.target.value)}
+                      onLiveChange={(val) => {
+                        liveHeaderRef.current.formDepartmentName = val;
+                      }}
+                      onValueChange={(val) => {
+                        delete liveHeaderRef.current.formDepartmentName;
+                        setFormDepartmentName(val);
+                      }}
                       placeholder="Để trống sẽ in BỘ PHẬN:"
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-semibold outline-none focus:border-blue-500"
                     />
@@ -2011,7 +2737,10 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                     </label>
                     <select
                       value={selectedWarehouseId}
-                      onChange={(e) => setSelectedWarehouseId(e.target.value)}
+                      onChange={(e) => {
+                        delete liveHeaderRef.current.receiptCode;
+                        setSelectedWarehouseId(e.target.value);
+                      }}
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
                     >
                       {authorizedWarehouses.map((w) => (
@@ -2028,11 +2757,20 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                     <label className="block font-semibold text-slate-700 uppercase mb-1">
                       Đơn vị giao hàng
                     </label>
-                    <input
+                    <SmoothInput
                       type="text"
+                      delayMs={120}
+                      flushOnBlur
+                      flushOnEnter
                       list="inbound-form-deliverer-list"
                       value={formDeliverer}
-                      onChange={(e) => setFormDeliverer(e.target.value)}
+                      onLiveChange={(val) => {
+                        liveHeaderRef.current.formDeliverer = val;
+                      }}
+                      onValueChange={(val) => {
+                        delete liveHeaderRef.current.formDeliverer;
+                        setFormDeliverer(val);
+                      }}
                       placeholder="Tên NCC / Người giao hàng..."
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-semibold outline-none focus:border-blue-500"
                     />
@@ -2042,10 +2780,19 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                     <label className="block font-semibold text-slate-700 uppercase mb-1">
                       Hợp đồng
                     </label>
-                    <input
+                    <SmoothInput
                       type="text"
+                      delayMs={120}
+                      flushOnBlur
+                      flushOnEnter
                       value={formContractNo}
-                      onChange={(e) => setFormContractNo(e.target.value)}
+                      onLiveChange={(val) => {
+                        liveHeaderRef.current.formContractNo = val;
+                      }}
+                      onValueChange={(val) => {
+                        delete liveHeaderRef.current.formContractNo;
+                        setFormContractNo(val);
+                      }}
                       placeholder="Số hợp đồng..."
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
                     />
@@ -2055,10 +2802,19 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                     <label className="block font-semibold text-slate-700 uppercase mb-1">
                       Đề xuất số
                     </label>
-                    <input
+                    <SmoothInput
                       type="text"
+                      delayMs={120}
+                      flushOnBlur
+                      flushOnEnter
                       value={formRequestNo}
-                      onChange={(e) => setFormRequestNo(e.target.value)}
+                      onLiveChange={(val) => {
+                        liveHeaderRef.current.formRequestNo = val;
+                      }}
+                      onValueChange={(val) => {
+                        delete liveHeaderRef.current.formRequestNo;
+                        setFormRequestNo(val);
+                      }}
                       placeholder="Số đề xuất..."
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono outline-none focus:border-blue-500"
                     />
@@ -2068,11 +2824,20 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                     <label className="block font-semibold text-slate-700 uppercase mb-1">
                       Hạng mục
                     </label>
-                    <input
+                    <SmoothInput
                       type="text"
+                      delayMs={120}
+                      flushOnBlur
+                      flushOnEnter
                       list="inbound-form-category-list"
                       value={formCategory}
-                      onChange={(e) => setFormCategory(e.target.value)}
+                      onLiveChange={(val) => {
+                        liveHeaderRef.current.formCategory = val;
+                      }}
+                      onValueChange={(val) => {
+                        delete liveHeaderRef.current.formCategory;
+                        setFormCategory(val);
+                      }}
                       placeholder="Piping, Kết cấu thép, Điện..."
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
                     />
@@ -2089,10 +2854,19 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                     <label className="block font-semibold text-slate-700 uppercase mb-1">
                       Nội dung nhập kho
                     </label>
-                    <input
+                    <SmoothInput
                       type="text"
+                      delayMs={120}
+                      flushOnBlur
+                      flushOnEnter
                       value={formNotes}
-                      onChange={(e) => setFormNotes(e.target.value)}
+                      onLiveChange={(val) => {
+                        liveHeaderRef.current.formNotes = val;
+                      }}
+                      onValueChange={(val) => {
+                        delete liveHeaderRef.current.formNotes;
+                        setFormNotes(val);
+                      }}
                       placeholder="Ví dụ: Nhập vật tư theo Packing List..."
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
                     />
@@ -2102,10 +2876,19 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                     <label className="block font-semibold text-slate-700 uppercase mb-1">
                       Số chứng từ gốc kèm theo
                     </label>
-                    <input
+                    <SmoothInput
                       type="text"
+                      delayMs={120}
+                      flushOnBlur
+                      flushOnEnter
                       value={formAttachedDocs}
-                      onChange={(e) => setFormAttachedDocs(e.target.value)}
+                      onLiveChange={(val) => {
+                        liveHeaderRef.current.formAttachedDocs = val;
+                      }}
+                      onValueChange={(val) => {
+                        delete liveHeaderRef.current.formAttachedDocs;
+                        setFormAttachedDocs(val);
+                      }}
                       placeholder="Hóa đơn, Packing List, CO/CQ..."
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
                     />
@@ -2156,11 +2939,20 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                       <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                         Packing List
                       </label>
-                      <input
+                      <SmoothInput
                         type="text"
+                        delayMs={120}
+                        flushOnBlur
+                        flushOnEnter
                         list="inbound-form-pl-list"
                         value={formPackingListNo}
-                        onChange={(e) => setFormPackingListNo(e.target.value)}
+                        onLiveChange={(val) => {
+                          liveHeaderRef.current.formPackingListNo = val;
+                        }}
+                        onValueChange={(val) => {
+                          delete liveHeaderRef.current.formPackingListNo;
+                          setFormPackingListNo(val);
+                        }}
                         placeholder="PL-2026..."
                         className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono outline-none focus:border-blue-500"
                       />
@@ -2169,11 +2961,20 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                       <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                         Shipment
                       </label>
-                      <input
+                      <SmoothInput
                         type="text"
+                        delayMs={120}
+                        flushOnBlur
+                        flushOnEnter
                         list="inbound-form-shipment-list"
                         value={formShipment}
-                        onChange={(e) => setFormShipment(e.target.value)}
+                        onLiveChange={(val) => {
+                          liveHeaderRef.current.formShipment = val;
+                        }}
+                        onValueChange={(val) => {
+                          delete liveHeaderRef.current.formShipment;
+                          setFormShipment(val);
+                        }}
                         placeholder="SHP-..."
                         className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono outline-none focus:border-blue-500"
                       />
@@ -2182,11 +2983,20 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                       <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                         Nhà cung cấp
                       </label>
-                      <input
+                      <SmoothInput
                         type="text"
+                        delayMs={120}
+                        flushOnBlur
+                        flushOnEnter
                         list="inbound-form-supplier-list"
                         value={formSupplier}
-                        onChange={(e) => setFormSupplier(e.target.value)}
+                        onLiveChange={(val) => {
+                          liveHeaderRef.current.formSupplier = val;
+                        }}
+                        onValueChange={(val) => {
+                          delete liveHeaderRef.current.formSupplier;
+                          setFormSupplier(val);
+                        }}
                         placeholder="Chọn hoặc nhập tên nhà cung cấp..."
                         className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
                       />
@@ -2195,11 +3005,20 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                       <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                         Nhà sản xuất
                       </label>
-                      <input
+                      <SmoothInput
                         type="text"
+                        delayMs={120}
+                        flushOnBlur
+                        flushOnEnter
                         list="inbound-form-manufacturer-list"
                         value={formManufacturer}
-                        onChange={(e) => setFormManufacturer(e.target.value)}
+                        onLiveChange={(val) => {
+                          liveHeaderRef.current.formManufacturer = val;
+                        }}
+                        onValueChange={(val) => {
+                          delete liveHeaderRef.current.formManufacturer;
+                          setFormManufacturer(val);
+                        }}
                         placeholder="Chọn hoặc nhập tên nhà sản xuất..."
                         className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
                       />
@@ -2208,11 +3027,20 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                       <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                         Biển số xe / Tàu
                       </label>
-                      <input
+                      <SmoothInput
                         type="text"
+                        delayMs={120}
+                        flushOnBlur
+                        flushOnEnter
                         list="inbound-form-vehicle-list"
                         value={formDriverVehicle}
-                        onChange={(e) => setFormDriverVehicle(e.target.value)}
+                        onLiveChange={(val) => {
+                          liveHeaderRef.current.formDriverVehicle = val;
+                        }}
+                        onValueChange={(val) => {
+                          delete liveHeaderRef.current.formDriverVehicle;
+                          setFormDriverVehicle(val);
+                        }}
                         placeholder="76C-..."
                         className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono outline-none focus:border-blue-500"
                       />
@@ -2222,11 +3050,20 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                         Vị trí lưu kho mặc định
                       </label>
                       <div className="flex items-center gap-1.5">
-                        <input
+                        <SmoothInput
                           type="text"
+                          delayMs={120}
+                          flushOnBlur
+                          flushOnEnter
                           list="inbound-form-location-list"
                           value={formStorageLocation}
-                          onChange={(e) => setFormStorageLocation(e.target.value)}
+                          onLiveChange={(val) => {
+                            liveHeaderRef.current.formStorageLocation = val;
+                          }}
+                          onValueChange={(val) => {
+                            delete liveHeaderRef.current.formStorageLocation;
+                            setFormStorageLocation(val);
+                          }}
                           placeholder="Chọn hoặc nhập Bãi A / Kệ B2..."
                           className="flex-1 min-w-0 px-2.5 py-1.5 bg-white border border-emerald-300 rounded-lg outline-none focus:border-emerald-500"
                         />
@@ -2323,7 +3160,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                       )}
                     </div>
 
-                    {formItems.some((it) => !it.materialCode.trim() && it.materialName.trim().length > 0) && (
+                    {blankCodeNamedCount > 0 && (
                       <button
                         type="button"
                         onClick={() => generateCodesForBlankRows()}
@@ -2332,7 +3169,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                       >
                         <Hash className="w-3.5 h-3.5" />
                         <span>
-                          {`Tạo Mã (${formItems.filter((it) => !it.materialCode.trim() && it.materialName.trim().length > 0).length})`}
+                          {`Tạo Mã (${blankCodeNamedCount.toLocaleString('vi-VN')})`}
                         </span>
                       </button>
                     )}
@@ -2524,208 +3361,20 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                             </td>
                           </tr>
                         ) : (
-                          visibleFormItems.map(({ item, realIdx }) => {
-                            const lineTotal =
-                              Math.round(
-                                Math.max(0, roundQty(item.quantity)) *
-                                  Math.max(0, Number(item.unitPrice) || 0) *
-                                  100
-                              ) / 100;
-                            return (
-                              <tr key={item.id || realIdx} className="hover:bg-slate-50/70">
-                                <td className="p-2 text-center text-slate-500 font-mono">
-                                  {realIdx + 1}
-                                </td>
-                                <td className="p-2">
-                                  <div className="flex items-center gap-1">
-                                    <input
-                                      type="text"
-                                      value={item.materialCode}
-                                      onChange={(e) =>
-                                        updateItemRow(realIdx, 'materialCode', e.target.value)
-                                      }
-                                      onPaste={(e) => handleItemCellPaste(e, realIdx, 'materialCode')}
-                                      placeholder="Tự tạo theo Kho-Hạng mục"
-                                      className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-mono outline-none text-xs"
-                                    />
-                                    <button
-                                      type="button"
-                                      onClick={() => handleAutoGenerateRowMaterialCode(realIdx)}
-                                      className="p-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded transition shrink-0"
-                                      title="Tạo mã vật tư theo quy tắc: Mã kho - Hạng mục - STT (4 chữ số)"
-                                    >
-                                      <Hash className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                </td>
-                                <td className="p-2">
-                                  <div className="flex items-center gap-1">
-                                    <input
-                                      type="text"
-                                      value={item.materialName}
-                                      onChange={(e) =>
-                                        updateItemRow(realIdx, 'materialName', e.target.value)
-                                      }
-                                      onPaste={(e) => handleItemCellPaste(e, realIdx, 'materialName')}
-                                      placeholder='20"x12m PIPE, API 5L B...'
-                                      className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-medium outline-none text-xs"
-                                    />
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setCatalogTargetRowIdx(realIdx);
-                                        setCatalogSearch('');
-                                        setCatalogCategoryFilter('all');
-                                        setCatalogPage(1);
-                                        setIsCatalogModalOpen(true);
-                                      }}
-                                      className="p-1.5 bg-slate-100 hover:bg-blue-100 text-slate-600 hover:text-blue-700 border border-slate-200 rounded transition shrink-0"
-                                      title="Chọn vật tư từ Danh mục cho dòng này"
-                                    >
-                                      <PackageSearch className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                </td>
-                                <td className="p-2">
-                                  <input
-                                    type="text"
-                                    value={item.packageNo && item.packageNo !== 'N/A' ? item.packageNo : ''}
-                                    onChange={(e) =>
-                                      updateItemRow(realIdx, 'packageNo', e.target.value)
-                                    }
-                                    onPaste={(e) => handleItemCellPaste(e, realIdx, 'packageNo')}
-                                    placeholder="PKG-01/15..."
-                                    className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-mono outline-none text-xs"
-                                  />
-                                </td>
-                                <td className="p-2">
-                                  <input
-                                    type="text"
-                                    value={item.batchCode ?? ''}
-                                    onChange={(e) =>
-                                      updateItemRow(realIdx, 'batchCode', e.target.value)
-                                    }
-                                    onPaste={(e) => handleItemCellPaste(e, realIdx, 'batchCode')}
-                                    placeholder="183A0108"
-                                    className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-mono outline-none text-xs"
-                                  />
-                                </td>
-                                <td className="p-2">
-                                  <input
-                                    type="text"
-                                    value={item.drawingNo && item.drawingNo !== 'N/A' ? item.drawingNo : ''}
-                                    onChange={(e) =>
-                                      updateItemRow(realIdx, 'drawingNo', e.target.value)
-                                    }
-                                    onPaste={(e) => handleItemCellPaste(e, realIdx, 'drawingNo')}
-                                    placeholder="DWG-..."
-                                    className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-mono outline-none text-xs"
-                                  />
-                                </td>
-                                <td className="p-2 text-right">
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    step="any"
-                                    value={item.quantity === 0 ? '' : item.quantity}
-                                    placeholder="0"
-                                    onChange={(e) =>
-                                      updateItemRow(
-                                        realIdx,
-                                        'quantity',
-                                        e.target.value === '' ? 0 : roundQty(e.target.value)
-                                      )
-                                    }
-                                    onPaste={(e) => handleItemCellPaste(e, realIdx, 'quantity')}
-                                    className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-right font-bold outline-none text-xs tabular-nums"
-                                  />
-                                </td>
-                                <td className="p-2 text-center">
-                                  <input
-                                    type="text"
-                                    value={item.unit}
-                                    onChange={(e) => updateItemRow(realIdx, 'unit', e.target.value)}
-                                    onPaste={(e) => handleItemCellPaste(e, realIdx, 'unit')}
-                                    placeholder="Ống"
-                                    className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-center outline-none text-xs"
-                                  />
-                                </td>
-                                <td className="p-2 text-right">
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    step="any"
-                                    value={item.weightKg === 0 ? '' : item.weightKg}
-                                    placeholder="0"
-                                    onChange={(e) =>
-                                      updateItemRow(
-                                        realIdx,
-                                        'weightKg',
-                                        e.target.value === '' ? 0 : Number(e.target.value)
-                                      )
-                                    }
-                                    onPaste={(e) => handleItemCellPaste(e, realIdx, 'weightKg')}
-                                    className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-right font-mono font-medium outline-none text-xs tabular-nums"
-                                  />
-                                </td>
-                                <td className="p-2 text-right">
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    step="any"
-                                    value={!item.unitPrice ? '' : item.unitPrice}
-                                    placeholder="0"
-                                    onChange={(e) =>
-                                      updateItemRow(
-                                        realIdx,
-                                        'unitPrice',
-                                        e.target.value === '' ? 0 : Number(e.target.value)
-                                      )
-                                    }
-                                    onPaste={(e) => handleItemCellPaste(e, realIdx, 'unitPrice')}
-                                    className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-right font-mono outline-none text-xs tabular-nums"
-                                  />
-                                </td>
-                                <td className="p-2 text-right font-mono text-slate-700 tabular-nums whitespace-nowrap">
-                                  {lineTotal > 0 ? lineTotal.toLocaleString('vi-VN') : '-'}
-                                </td>
-                                <td className="p-2">
-                                  <input
-                                    type="text"
-                                    list="inbound-form-location-list"
-                                    value={item.storageLocation ?? ''}
-                                    onChange={(e) =>
-                                      updateItemRow(realIdx, 'storageLocation', e.target.value)
-                                    }
-                                    onPaste={(e) => handleItemCellPaste(e, realIdx, 'storageLocation')}
-                                    placeholder="Bãi A / Kệ B2"
-                                    className="w-full px-2 py-1 bg-white border border-slate-200 rounded outline-none text-xs"
-                                  />
-                                </td>
-                                <td className="p-2">
-                                  <input
-                                    type="text"
-                                    value={item.note ?? item.conditionNote ?? ''}
-                                    onChange={(e) => updateItemRow(realIdx, 'note', e.target.value)}
-                                    onPaste={(e) => handleItemCellPaste(e, realIdx, 'note')}
-                                    placeholder="Ghi chú..."
-                                    className="w-full px-2 py-1 bg-white border border-slate-200 rounded outline-none text-xs"
-                                  />
-                                </td>
-                                <td className="p-2 text-center sticky right-0 bg-white/95 backdrop-blur-[2px] z-10 shadow-[-2px_0_4px_rgba(0,0,0,0.06)] border-l border-slate-100">
-                                  <button
-                                    type="button"
-                                    onClick={() => removeItemRow(realIdx)}
-                                    className="p-1.5 text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 hover:border-rose-300 rounded-lg transition inline-flex items-center justify-center shadow-xs"
-                                    title={`Xóa dòng vật tư ${realIdx + 1}`}
-                                    aria-label={`Xóa dòng vật tư ${realIdx + 1}`}
-                                  >
-                                    <Trash2 className="w-4 h-4 text-rose-600" />
-                                  </button>
-                                </td>
-                              </tr>
-                            );
-                          })
+                          visibleFormItems.map(({ item, realIdx }) => (
+                            <InboundItemRow
+                              key={item.id || realIdx}
+                              item={item}
+                              realIdx={realIdx}
+                              onUpdateField={updateItemRow}
+                              onLiveEdit={handleLiveRowEdit}
+                              onMaterialNameBlur={handleMaterialNameBlur}
+                              onAutoCode={handleAutoGenerateRowMaterialCode}
+                              onOpenCatalog={handleOpenCatalogForRow}
+                              onPasteCell={handleItemCellPaste}
+                              onRemove={removeItemRow}
+                            />
+                          ))
                         )}
                       </tbody>
                     </table>
@@ -2734,7 +3383,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                   {totalFormItemPages > 1 && (
                     <PaginationBar
                       currentPage={safeFormItemPage}
-                      totalItems={indexedFormItems.length}
+                      totalItems={totalFilteredFormItems}
                       pageSize={FORM_ITEM_PAGE_SIZE}
                       onPageChange={setFormItemPage}
                       itemLabel="dòng vật tư"

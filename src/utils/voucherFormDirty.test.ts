@@ -1,8 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  areInboundItemsEqual,
+  areOutboundItemsEqual,
   computeInboundFormSnapshot,
+  computeInboundHeaderSnapshot,
   computeOutboundFormSnapshot,
+  computeOutboundHeaderSnapshot,
   hasFormSnapshotChanged,
   shouldConfirmModalClose,
   type InboundFormSnapshotInput,
@@ -171,5 +175,123 @@ describe('voucherFormDirty', () => {
       shouldConfirmModalClose({ confirmOnEsc: false, hasUnsavedChanges: true, trigger: 'esc' }),
       false
     );
+  });
+
+  it('tracks inbound header changes and reverts cleanly in O(1)', () => {
+    const base = createBaseInboundInput();
+    const { formItems: _ignored, ...baseHeader } = base;
+    const initial = computeInboundHeaderSnapshot(baseHeader);
+
+    // Same content, normalized optional category undefined vs ''
+    assert.equal(
+      hasFormSnapshotChanged(
+        initial,
+        computeInboundHeaderSnapshot({ ...baseHeader, formCategory: '' })
+      ),
+      false
+    );
+
+    // Single header field change
+    assert.equal(
+      hasFormSnapshotChanged(
+        initial,
+        computeInboundHeaderSnapshot({ ...baseHeader, formNotes: 'Đã sửa ghi chú' })
+      ),
+      true
+    );
+
+    // Revert back to original
+    assert.equal(
+      hasFormSnapshotChanged(
+        initial,
+        computeInboundHeaderSnapshot({ ...baseHeader, formNotes: 'Ghi chú ban đầu' })
+      ),
+      false
+    );
+  });
+
+  it('tracks outbound header changes and reverts cleanly in O(1)', () => {
+    const base = createBaseOutboundInput();
+    const { formItems: _ignored, ...baseHeader } = base;
+    const initial = computeOutboundHeaderSnapshot(baseHeader);
+
+    assert.equal(
+      hasFormSnapshotChanged(
+        initial,
+        computeOutboundHeaderSnapshot({ ...baseHeader, formCategory: '' })
+      ),
+      false
+    );
+
+    assert.equal(
+      hasFormSnapshotChanged(
+        initial,
+        computeOutboundHeaderSnapshot({ ...baseHeader, formOutboundType: 'transfer' })
+      ),
+      true
+    );
+
+    assert.equal(
+      hasFormSnapshotChanged(
+        initial,
+        computeOutboundHeaderSnapshot({ ...baseHeader, formOutboundType: 'issue' })
+      ),
+      false
+    );
+  });
+
+  it('compares inbound items accurately with normalization and edge cases', () => {
+    const baseItem = createBaseInboundInput().formItems[0];
+
+    // Same reference
+    assert.equal(areInboundItemsEqual(baseItem, baseItem), true);
+
+    // Identical clone with different transient id and normalized empty/numeric values
+    const clone = {
+      ...baseItem,
+      id: 'item-recloned',
+      conditionNote: undefined as unknown as string,
+      note: undefined as unknown as string,
+      quantity: '10' as unknown as number,
+      unitPrice: '500000' as unknown as number
+    };
+    assert.equal(areInboundItemsEqual(baseItem, clone), true);
+
+    // One operand undefined
+    assert.equal(areInboundItemsEqual(baseItem, undefined), false);
+    assert.equal(areInboundItemsEqual(undefined, baseItem), false);
+    assert.equal(areInboundItemsEqual(undefined, undefined), true);
+
+    // Single field differs
+    assert.equal(areInboundItemsEqual(baseItem, { ...baseItem, quantity: 11 }), false);
+    assert.equal(areInboundItemsEqual(baseItem, { ...baseItem, note: 'Khác' }), false);
+    assert.equal(areInboundItemsEqual(baseItem, { ...baseItem, packageNo: 'K02' }), false);
+  });
+
+  it('compares outbound items accurately with normalization and edge cases', () => {
+    const baseItem = createBaseOutboundInput().formItems[0];
+
+    // Same reference
+    assert.equal(areOutboundItemsEqual(baseItem, baseItem), true);
+
+    // Identical clone with different transient id and normalized empty/numeric values
+    const clone = {
+      ...baseItem,
+      id: 'out-recloned',
+      purpose: 'Lắp đặt',
+      quantity: '4' as unknown as number,
+      weightKg: '48.2' as unknown as number
+    };
+    assert.equal(areOutboundItemsEqual(baseItem, clone), true);
+
+    // One operand undefined
+    assert.equal(areOutboundItemsEqual(baseItem, undefined), false);
+    assert.equal(areOutboundItemsEqual(undefined, baseItem), false);
+    assert.equal(areOutboundItemsEqual(undefined, undefined), true);
+
+    // Single field differs
+    assert.equal(areOutboundItemsEqual(baseItem, { ...baseItem, weightKg: 49 }), false);
+    assert.equal(areOutboundItemsEqual(baseItem, { ...baseItem, purpose: 'Thử áp' }), false);
+    assert.equal(areOutboundItemsEqual(baseItem, { ...baseItem, materialName: 'Khác' }), false);
   });
 });

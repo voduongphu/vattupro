@@ -13,7 +13,8 @@ import { PaginationBar } from '../common/PaginationBar';
 import { SmoothInput } from '../common/SmoothInput';
 import { ModalGuard, ModalCloseButton, useModal } from '../../context/ModalContext';
 import {
-  computeOutboundFormSnapshot,
+  computeOutboundHeaderSnapshot,
+  areOutboundItemsEqual,
   hasFormSnapshotChanged
 } from '../../utils/voucherFormDirty';
 import { formatExcelDate } from '../../services/excelService';
@@ -171,6 +172,285 @@ function computeRestoredStockRecords(
   return baseStock;
 }
 
+function isBlankCodeNamedRow(item: { materialCode?: string; materialName?: string }): boolean {
+  return !(item.materialCode || '').trim() && (item.materialName || '').trim().length > 0;
+}
+
+function countBlankCodeNamedRows(
+  items: readonly { materialCode?: string; materialName?: string }[]
+): number {
+  let count = 0;
+  for (let i = 0; i < items.length; i++) {
+    if (isBlankCodeNamedRow(items[i])) count++;
+  }
+  return count;
+}
+
+interface OutboundItemRowProps {
+  item: OutboundItemDetail;
+  realIdx: number;
+  selectedWarehouseId: string;
+  stockPackageIndex: ReturnType<typeof buildStockPackageIndex>;
+  isPkgDropdownOpen: boolean;
+  onUpdateField: (rowIdx: number, field: keyof OutboundItemDetail, value: any) => void;
+  onLiveEdit: (rowId: string, field: keyof OutboundItemDetail, value: any) => void;
+  onMaterialNameBlur: (rowIdx: number) => void;
+  onAutoCode: (rowIdx: number) => void;
+  onOpenPkgDropdown: (rowIdx: number, inputEl: HTMLInputElement | null, filterByQuery?: boolean) => void;
+  onPkgKeyDown: (e: React.KeyboardEvent<HTMLInputElement>, rowIdx: number, isThisRowOpen: boolean) => void;
+  onTogglePkgDropdown: (rowIdx: number, inputEl: HTMLInputElement | null, isThisRowOpen: boolean) => void;
+  onPasteCell: (
+    e: React.ClipboardEvent<HTMLInputElement>,
+    rowIdx: number,
+    field: OutboundPasteField
+  ) => void;
+  onRemove: (rowIdx: number) => void;
+}
+
+const OutboundItemRow = React.memo<OutboundItemRowProps>(
+  ({
+    item,
+    realIdx,
+    selectedWarehouseId,
+    stockPackageIndex,
+    isPkgDropdownOpen,
+    onUpdateField,
+    onLiveEdit,
+    onMaterialNameBlur,
+    onAutoCode,
+    onOpenPkgDropdown,
+    onPkgKeyDown,
+    onTogglePkgDropdown,
+    onPasteCell,
+    onRemove
+  }) => {
+    const pkgCountInfo = countAvailablePackagesForRow(
+      stockPackageIndex,
+      item.materialCode,
+      item.materialName,
+      selectedWarehouseId
+    );
+    const pkgPlaceholder =
+      pkgCountInfo.count > 1
+        ? `Chọn kiện (${pkgCountInfo.count} tồn)...`
+        : pkgCountInfo.count === 1
+          ? '1 kiện còn tồn...'
+          : 'PKG-01/15...';
+
+    return (
+      <tr className="hover:bg-slate-50/70">
+        <td className="p-2 text-center text-slate-500 font-mono">{realIdx + 1}</td>
+        <td className="p-2">
+          <div className="flex items-center gap-1">
+            <SmoothInput
+              type="text"
+              delayMs={120}
+              flushOnBlur
+              flushOnEnter
+              value={item.materialCode}
+              onLiveChange={(val) => onLiveEdit(item.id, 'materialCode', val)}
+              onValueChange={(val) => onUpdateField(realIdx, 'materialCode', val)}
+              onPaste={(e) => onPasteCell(e, realIdx, 'materialCode')}
+              placeholder="Tự tạo theo Kho-Hạng mục"
+              className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-mono outline-none text-xs"
+            />
+            <button
+              type="button"
+              onClick={() => onAutoCode(realIdx)}
+              className="p-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded transition shrink-0"
+              title="Tạo mã vật tư theo quy tắc: Mã kho - Hạng mục - STT (4 chữ số)"
+            >
+              <Hash className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </td>
+        <td className="p-2">
+          <SmoothInput
+            type="text"
+            delayMs={120}
+            flushOnBlur
+            flushOnEnter
+            value={item.materialName}
+            onLiveChange={(val) => onLiveEdit(item.id, 'materialName', val)}
+            onValueChange={(val) => onUpdateField(realIdx, 'materialName', val)}
+            onBlur={() => onMaterialNameBlur(realIdx)}
+            onPaste={(e) => onPasteCell(e, realIdx, 'materialName')}
+            placeholder='20"x12m PIPE, API 5L B...'
+            className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-medium outline-none text-xs"
+          />
+          {item.packingListNo && item.packingListNo !== 'N/A' && (
+            <span className="text-[10px] text-slate-400 font-mono block mt-0.5 truncate">
+              PL: {item.packingListNo}
+              {item.shipment && item.shipment !== 'N/A' ? ` • Sh: ${item.shipment}` : ''}
+            </span>
+          )}
+        </td>
+        <td className="p-2">
+          <div className="relative flex items-center">
+            <SmoothInput
+              type="text"
+              delayMs={120}
+              flushOnBlur
+              flushOnEnter
+              value={item.packageNo && item.packageNo !== 'N/A' ? item.packageNo : ''}
+              onFocus={(e) => onOpenPkgDropdown(realIdx, e.currentTarget, false)}
+              onClick={(e) => onOpenPkgDropdown(realIdx, e.currentTarget, false)}
+              onLiveChange={(val) => onLiveEdit(item.id, 'packageNo', val)}
+              onValueChange={(val) => onUpdateField(realIdx, 'packageNo', val)}
+              onKeyDown={(e) => onPkgKeyDown(e, realIdx, isPkgDropdownOpen)}
+              onPaste={(e) => onPasteCell(e, realIdx, 'packageNo')}
+              placeholder={pkgPlaceholder}
+              autoComplete="off"
+              className={`w-full pl-2 py-1 bg-white border rounded font-mono outline-none text-xs transition ${
+                pkgCountInfo.count > 0 ? 'pr-12' : 'pr-2'
+              } ${
+                isPkgDropdownOpen
+                  ? 'border-blue-500 ring-2 ring-blue-500/20'
+                  : pkgCountInfo.count > 1 && (!item.packageNo || item.packageNo === 'N/A')
+                    ? 'border-emerald-400 bg-emerald-50/30 focus:border-blue-500'
+                    : 'border-slate-200 focus:border-blue-500'
+              }`}
+            />
+            {pkgCountInfo.count > 0 && (
+              <button
+                type="button"
+                tabIndex={-1}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={(e) => {
+                  const inputEl = e.currentTarget
+                    .previousElementSibling as HTMLInputElement | null;
+                  onTogglePkgDropdown(realIdx, inputEl, isPkgDropdownOpen);
+                }}
+                title={`Có ${pkgCountInfo.count} kiện còn tồn kho cho vật tư này — Bấm để chọn kiện`}
+                className={`absolute right-1 top-1/2 -translate-y-1/2 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold transition cursor-pointer ${
+                  pkgCountInfo.inSelectedWarehouse
+                    ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200'
+                    : 'bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200'
+                }`}
+              >
+                <span>{pkgCountInfo.count}</span>
+                <ChevronDown
+                  className={`w-3 h-3 transition-transform ${
+                    isPkgDropdownOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+            )}
+          </div>
+        </td>
+        <td className="p-2">
+          <SmoothInput
+            type="text"
+            delayMs={120}
+            flushOnBlur
+            flushOnEnter
+            value={item.batchCode ?? ''}
+            onLiveChange={(val) => onLiveEdit(item.id, 'batchCode', val)}
+            onValueChange={(val) => onUpdateField(realIdx, 'batchCode', val)}
+            onPaste={(e) => onPasteCell(e, realIdx, 'batchCode')}
+            placeholder="76C-061.35"
+            className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-mono outline-none text-xs"
+          />
+        </td>
+        <td className="p-2">
+          <SmoothInput
+            type="text"
+            delayMs={120}
+            flushOnBlur
+            flushOnEnter
+            value={item.drawingNo && item.drawingNo !== 'N/A' ? item.drawingNo : ''}
+            onLiveChange={(val) => onLiveEdit(item.id, 'drawingNo', val)}
+            onValueChange={(val) => onUpdateField(realIdx, 'drawingNo', val)}
+            onPaste={(e) => onPasteCell(e, realIdx, 'drawingNo')}
+            placeholder="DWG-..."
+            className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-mono outline-none text-xs focus:border-blue-500"
+          />
+        </td>
+        <td className="p-2 text-right">
+          <SmoothInput
+            type="number"
+            min="0"
+            step="any"
+            delayMs={120}
+            flushOnBlur
+            flushOnEnter
+            value={item.quantity === 0 ? '' : String(item.quantity)}
+            placeholder="0"
+            onLiveChange={(val) =>
+              onLiveEdit(item.id, 'quantity', val === '' ? 0 : roundQty(val))
+            }
+            onValueChange={(val) =>
+              onUpdateField(realIdx, 'quantity', val === '' ? 0 : roundQty(val))
+            }
+            onPaste={(e) => onPasteCell(e, realIdx, 'quantity')}
+            className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-right font-bold outline-none text-xs tabular-nums"
+          />
+        </td>
+        <td className="p-2 text-center">
+          <SmoothInput
+            type="text"
+            delayMs={120}
+            flushOnBlur
+            flushOnEnter
+            value={item.unit}
+            onLiveChange={(val) => onLiveEdit(item.id, 'unit', val)}
+            onValueChange={(val) => onUpdateField(realIdx, 'unit', val)}
+            onPaste={(e) => onPasteCell(e, realIdx, 'unit')}
+            placeholder="Ống"
+            className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-center outline-none text-xs"
+          />
+        </td>
+        <td className="p-2 text-right">
+          <SmoothInput
+            type="number"
+            min="0"
+            step="any"
+            delayMs={120}
+            flushOnBlur
+            flushOnEnter
+            value={item.weightKg === 0 ? '' : String(item.weightKg)}
+            placeholder="0"
+            onLiveChange={(val) =>
+              onLiveEdit(item.id, 'weightKg', val === '' ? 0 : Number(val) || 0)
+            }
+            onValueChange={(val) =>
+              onUpdateField(realIdx, 'weightKg', val === '' ? 0 : Number(val) || 0)
+            }
+            onPaste={(e) => onPasteCell(e, realIdx, 'weightKg')}
+            className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-right font-mono font-medium outline-none text-xs tabular-nums"
+          />
+        </td>
+        <td className="p-2">
+          <SmoothInput
+            type="text"
+            delayMs={120}
+            flushOnBlur
+            flushOnEnter
+            value={item.note ?? item.purpose ?? ''}
+            onLiveChange={(val) => onLiveEdit(item.id, 'note', val)}
+            onValueChange={(val) => onUpdateField(realIdx, 'note', val)}
+            onPaste={(e) => onPasteCell(e, realIdx, 'note')}
+            placeholder="Ghi chú..."
+            className="w-full px-2 py-1 bg-white border border-slate-200 rounded outline-none text-xs"
+          />
+        </td>
+        <td className="p-2 text-center sticky right-0 bg-white/95 backdrop-blur-[2px] z-10 shadow-[-2px_0_4px_rgba(0,0,0,0.06)] border-l border-slate-100">
+          <button
+            type="button"
+            onClick={() => onRemove(realIdx)}
+            className="p-1.5 text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 hover:border-rose-300 rounded-lg transition inline-flex items-center justify-center shadow-xs"
+            title={`Xóa dòng vật tư ${realIdx + 1}`}
+            aria-label={`Xóa dòng vật tư ${realIdx + 1}`}
+          >
+            <Trash2 className="w-4 h-4 text-rose-600" />
+          </button>
+        </td>
+      </tr>
+    );
+  }
+);
+OutboundItemRow.displayName = 'OutboundItemRow';
+
 export interface OutboundFormModalProps {
   isOpen: boolean;
   editingReceipt: OutboundReceipt | null;
@@ -218,7 +498,17 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     date: string;
     origWhId: string;
   } | null>(null);
-  const initialFormSnapshotRef = useRef<string | null>(null);
+  const initialHeaderSnapshotRef = useRef<string | null>(null);
+  const initialItemsRef = useRef<OutboundItemDetail[]>([]);
+  const initialItemByIdRef = useRef<Map<string, OutboundItemDetail>>(new Map());
+  const dirtyItemIdsRef = useRef<Set<string>>(new Set());
+  const structuralItemsDirtyRef = useRef<boolean>(false);
+  const [itemsDirty, setItemsDirty] = useState(false);
+  const [blankCodeNamedCount, setBlankCodeNamedCount] = useState(0);
+  const totalsAccRef = useRef({ totalQuantity: 0, totalWeightKg: 0 });
+  const [formTotals, setFormTotals] = useState({ totalQuantity: 0, totalWeightKg: 0 });
+  const liveHeaderRef = useRef<Record<string, string>>({});
+  const liveRowEditsRef = useRef<Map<string, Partial<OutboundItemDetail>>>(new Map());
   const voucherFormRef = useRef<HTMLFormElement | null>(null);
   const voucherSubmitBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -265,6 +555,125 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
   const allowedWarehouseIds = useMemo(
     () => (isAdmin ? undefined : authorizedWarehouses.map((w) => w.id)),
     [isAdmin, authorizedWarehouses]
+  );
+
+  const syncTotalsFromItems = useCallback((items: readonly OutboundItemDetail[]) => {
+    let totalQty = 0;
+    let totalWeight = 0;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      totalQty += roundQty(it.quantity);
+      totalWeight += Number(it.weightKg) || 0;
+    }
+    totalsAccRef.current = { totalQuantity: totalQty, totalWeightKg: totalWeight };
+    setFormTotals({
+      totalQuantity: roundQty(totalQty),
+      totalWeightKg: Math.round(totalWeight * 100) / 100
+    });
+  }, []);
+
+  const applyTotalsDeltaForRow = useCallback(
+    (prevRow: OutboundItemDetail, nextRow: OutboundItemDetail) => {
+      const dQty = roundQty(nextRow.quantity) - roundQty(prevRow.quantity);
+      const dWeight = (Number(nextRow.weightKg) || 0) - (Number(prevRow.weightKg) || 0);
+      if (dQty === 0 && dWeight === 0) return;
+
+      const acc = totalsAccRef.current;
+      acc.totalQuantity += dQty;
+      acc.totalWeightKg += dWeight;
+      setFormTotals({
+        totalQuantity: roundQty(acc.totalQuantity),
+        totalWeightKg: Math.round(acc.totalWeightKg * 100) / 100
+      });
+    },
+    []
+  );
+
+  const resetItemsBaseline = useCallback(
+    (items: OutboundItemDetail[]) => {
+      initialItemsRef.current = items;
+      const byId = new Map<string, OutboundItemDetail>();
+      for (let i = 0; i < items.length; i++) {
+        byId.set(items[i].id, items[i]);
+      }
+      initialItemByIdRef.current = byId;
+      dirtyItemIdsRef.current.clear();
+      structuralItemsDirtyRef.current = false;
+      liveRowEditsRef.current.clear();
+      liveHeaderRef.current = {};
+      setItemsDirty(false);
+      setBlankCodeNamedCount(countBlankCodeNamedRows(items));
+      syncTotalsFromItems(items);
+    },
+    [syncTotalsFromItems]
+  );
+
+  const clearDirtyBaselines = useCallback(() => {
+    initialHeaderSnapshotRef.current = null;
+    initialItemsRef.current = [];
+    initialItemByIdRef.current.clear();
+    dirtyItemIdsRef.current.clear();
+    structuralItemsDirtyRef.current = false;
+    liveRowEditsRef.current.clear();
+    liveHeaderRef.current = {};
+    setItemsDirty(false);
+  }, []);
+
+  const syncItemDirtyForRow = useCallback((nextRow: OutboundItemDetail) => {
+    if (structuralItemsDirtyRef.current) return;
+    const orig = initialItemByIdRef.current.get(nextRow.id);
+    if (!orig || !areOutboundItemsEqual(orig, nextRow)) {
+      dirtyItemIdsRef.current.add(nextRow.id);
+    } else {
+      dirtyItemIdsRef.current.delete(nextRow.id);
+    }
+    const nextDirty = dirtyItemIdsRef.current.size > 0;
+    setItemsDirty((prev) => (prev !== nextDirty ? nextDirty : prev));
+  }, []);
+
+  const recomputeStructuralItemsDirty = useCallback((nextItems: readonly OutboundItemDetail[]) => {
+    const initial = initialItemsRef.current;
+    if (nextItems.length !== initial.length) {
+      structuralItemsDirtyRef.current = true;
+      setItemsDirty((prev) => (prev ? prev : true));
+      return;
+    }
+    const dirtySet = new Set<string>();
+    for (let i = 0; i < nextItems.length; i++) {
+      if (nextItems[i].id !== initial[i].id) {
+        structuralItemsDirtyRef.current = true;
+        setItemsDirty((prev) => (prev ? prev : true));
+        return;
+      }
+      if (!areOutboundItemsEqual(initial[i], nextItems[i])) {
+        dirtySet.add(nextItems[i].id);
+      }
+    }
+    structuralItemsDirtyRef.current = false;
+    dirtyItemIdsRef.current = dirtySet;
+    const nextDirty = dirtySet.size > 0;
+    setItemsDirty((prev) => (prev !== nextDirty ? nextDirty : prev));
+  }, []);
+
+  const syncDerivedForBatchItems = useCallback(
+    (nextItems: OutboundItemDetail[]) => {
+      recomputeStructuralItemsDirty(nextItems);
+      setBlankCodeNamedCount(countBlankCodeNamedRows(nextItems));
+      syncTotalsFromItems(nextItems);
+    },
+    [recomputeStructuralItemsDirty, syncTotalsFromItems]
+  );
+
+  const handleLiveRowEdit = useCallback(
+    (rowId: string, field: keyof OutboundItemDetail, value: any) => {
+      let patch = liveRowEditsRef.current.get(rowId);
+      if (!patch) {
+        patch = {};
+        liveRowEditsRef.current.set(rowId, patch);
+      }
+      (patch as Record<string, any>)[field] = value;
+    },
+    []
   );
 
   const closePackageDropdown = useCallback(() => {
@@ -415,10 +824,11 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       setFormItemSearch('');
       setFormItemPage(1);
       setFormItems([]);
+      resetItemsBaseline([]);
       setQuickStockQuery('');
       setIsQuickStockOpen(false);
 
-      initialFormSnapshotRef.current = computeOutboundFormSnapshot({
+      initialHeaderSnapshotRef.current = computeOutboundHeaderSnapshot({
         issueCode: '',
         issueDate: todayDate,
         selectedWarehouseId: initialWhId,
@@ -428,8 +838,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
         formRequestNo: '',
         formNotes: '',
         formCategory: '',
-        formOutboundType: 'issue',
-        formItems: []
+        formOutboundType: 'issue'
       });
       return;
     }
@@ -516,8 +925,9 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     setQuickStockQuery('');
     setIsQuickStockOpen(false);
     setFormItems(initialItems);
+    resetItemsBaseline(initialItems);
 
-    initialFormSnapshotRef.current = computeOutboundFormSnapshot({
+    initialHeaderSnapshotRef.current = computeOutboundHeaderSnapshot({
       issueCode: initialCode,
       issueDate: initialDate,
       selectedWarehouseId: initialWhId,
@@ -527,10 +937,9 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       formRequestNo: initialRequestNo,
       formNotes: initialNotes,
       formCategory: initialCategory,
-      formOutboundType: initialOutboundType,
-      formItems: initialItems
+      formOutboundType: initialOutboundType
     });
-  }, [isOpen, editingReceipt, currentUser, isAdmin, closePackageDropdown]);
+  }, [isOpen, editingReceipt, currentUser, isAdmin, closePackageDropdown, resetItemsBaseline]);
 
   const materialMap = useMemo(() => {
     const map = new Map<string, MaterialItem>();
@@ -600,6 +1009,29 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     () => buildStockPackageIndex(stockRecords),
     [stockRecords]
   );
+
+  const materialMapRef = useRef(materialMap);
+  materialMapRef.current = materialMap;
+  const materialNameMapRef = useRef(materialNameMap);
+  materialNameMapRef.current = materialNameMap;
+  const stockByCodeMapRef = useRef(stockByCodeMap);
+  stockByCodeMapRef.current = stockByCodeMap;
+  const stockByNameMapRef = useRef(stockByNameMap);
+  stockByNameMapRef.current = stockByNameMap;
+  const stockPackageIndexRef = useRef(stockPackageIndex);
+  stockPackageIndexRef.current = stockPackageIndex;
+  const warehousesRef = useRef(warehouses);
+  warehousesRef.current = warehouses;
+  const authorizedWarehousesRef = useRef(authorizedWarehouses);
+  authorizedWarehousesRef.current = authorizedWarehouses;
+  const isAdminRef = useRef(isAdmin);
+  isAdminRef.current = isAdmin;
+  const selectedWarehouseIdRef = useRef(selectedWarehouseId);
+  selectedWarehouseIdRef.current = selectedWarehouseId;
+  const formCategoryRef = useRef(formCategory);
+  formCategoryRef.current = formCategory;
+  const receiptsRef = useRef(receipts);
+  receiptsRef.current = receipts;
 
   const activePkgRow =
     activePkgDropdown !== null ? formItems[activePkgDropdown.rowIdx] || null : null;
@@ -732,9 +1164,9 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     setIsPickStockOpen(true);
   };
 
-  const currentFormSnapshot = useMemo(() => {
+  const currentHeaderSnapshot = useMemo(() => {
     if (!isOpen) return '';
-    return computeOutboundFormSnapshot({
+    return computeOutboundHeaderSnapshot({
       issueCode: editingReceipt || isCodeManuallyEdited ? issueCode : '',
       issueDate,
       selectedWarehouseId,
@@ -744,8 +1176,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       formRequestNo,
       formNotes,
       formCategory,
-      formOutboundType,
-      formItems
+      formOutboundType
     });
   }, [
     isOpen,
@@ -760,19 +1191,39 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     formRequestNo,
     formNotes,
     formCategory,
-    formOutboundType,
-    formItems
+    formOutboundType
   ]);
+
+  const hasLiveUnsavedChanges = () => {
+    if (!isOpen) return false;
+    if (itemsDirty || liveRowEditsRef.current.size > 0) return true;
+    const live = liveHeaderRef.current;
+    const liveSnap = computeOutboundHeaderSnapshot({
+      issueCode:
+        editingReceipt || isCodeManuallyEdited ? live.issueCode ?? issueCode : '',
+      issueDate,
+      selectedWarehouseId,
+      formDepartmentName: live.formDepartmentName ?? formDepartmentName,
+      recipientName: live.recipientName ?? recipientName,
+      recipientDepartment: live.recipientDepartment ?? recipientDepartment,
+      formRequestNo: live.formRequestNo ?? formRequestNo,
+      formNotes: live.formNotes ?? formNotes,
+      formCategory: live.formCategory ?? formCategory,
+      formOutboundType
+    });
+    return hasFormSnapshotChanged(initialHeaderSnapshotRef.current, liveSnap);
+  };
 
   const isFormDirty = useMemo(
     () =>
       isOpen &&
-      hasFormSnapshotChanged(initialFormSnapshotRef.current, currentFormSnapshot),
-    [isOpen, currentFormSnapshot]
+      (itemsDirty ||
+        hasFormSnapshotChanged(initialHeaderSnapshotRef.current, currentHeaderSnapshot)),
+    [isOpen, itemsDirty, currentHeaderSnapshot]
   );
 
   const closeFormModalImmediately = () => {
-    initialFormSnapshotRef.current = null;
+    clearDirtyBaselines();
     onClose();
   };
 
@@ -790,7 +1241,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     : 'Lập Phiếu Xuất Kho Mới';
 
   const handleRequestCloseFormModal = () => {
-    if (isFormDirty) {
+    if (isFormDirty || hasLiveUnsavedChanges()) {
       requestClose({
         title: formModalGuardTitle,
         trigger: 'close',
@@ -860,11 +1311,11 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
 
   const addManualItemRow = () => {
     setFormItemSearch('');
-    setFormItems((prev) => {
-      const next: OutboundItemDetail[] = [...prev, createBlankOutboundItem(prev.length)];
-      setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
-      return next;
-    });
+    const prev = formItemsRef.current;
+    const next: OutboundItemDetail[] = [...prev, createBlankOutboundItem(prev.length)];
+    setFormItems(next);
+    setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
+    syncDerivedForBatchItems(next);
   };
 
   const selectSingleStockItem = (st: InventoryStockRecord, closePicker = true) => {
@@ -873,21 +1324,21 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       return;
     }
 
-    if (!selectedWarehouseId || formItems.length === 0) {
+    const prev = formItemsRef.current;
+    if (!selectedWarehouseId || prev.length === 0) {
       if (st.warehouseId && st.warehouseId !== selectedWarehouseId) {
         setSelectedWarehouseId(st.warehouseId);
       }
     }
 
     const targetKey = getStockItemMatchKey(st);
-    const existingIndex = formItems.findIndex((it) => getStockItemMatchKey(it) === targetKey);
+    const existingIndex = prev.findIndex((it) => getStockItemMatchKey(it) === targetKey);
 
     setFormItemSearch('');
-    setFormItems((prev) => {
-      const next = [...prev, buildOutboundItemFromStock(st, prev.length)];
-      setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
-      return next;
-    });
+    const next = [...prev, buildOutboundItemFromStock(st, prev.length)];
+    setFormItems(next);
+    setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
+    syncDerivedForBatchItems(next);
 
     const itemLabel = st.materialCode
       ? `${st.materialCode} - ${st.materialName}`
@@ -909,10 +1360,13 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
 
   const toggleStockItemSelection = (st: InventoryStockRecord) => {
     const targetKey = getStockItemMatchKey(st);
-    const alreadySelected = formItems.some((it) => getStockItemMatchKey(it) === targetKey);
+    const prev = formItemsRef.current;
+    const alreadySelected = prev.some((it) => getStockItemMatchKey(it) === targetKey);
 
     if (alreadySelected) {
-      setFormItems((prev) => prev.filter((it) => getStockItemMatchKey(it) !== targetKey));
+      const next = prev.filter((it) => getStockItemMatchKey(it) !== targetKey);
+      setFormItems(next);
+      syncDerivedForBatchItems(next);
       return;
     }
 
@@ -926,18 +1380,26 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     }
 
     setFormItemSearch('');
-    setFormItems((prev) => {
-      if (prev.some((it) => getStockItemMatchKey(it) === targetKey)) return prev;
-      const next: OutboundItemDetail[] = [...prev, buildOutboundItemFromStock(st, prev.length)];
-      setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
-      return next;
-    });
+    const next: OutboundItemDetail[] = [...prev, buildOutboundItemFromStock(st, prev.length)];
+    setFormItems(next);
+    setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
+    syncDerivedForBatchItems(next);
     setFormError('');
   };
 
-  const removeItemRow = (idx: number) => {
-    setFormItems((prev) => prev.filter((_, i) => i !== idx));
-  };
+  const removeItemRow = useCallback(
+    (idx: number) => {
+      const prev = formItemsRef.current;
+      const removed = prev[idx];
+      if (!removed) return;
+      autoCodedRowIdsRef.current.delete(removed.id);
+      liveRowEditsRef.current.delete(removed.id);
+      const next = prev.filter((_, i) => i !== idx);
+      setFormItems(next);
+      syncDerivedForBatchItems(next);
+    },
+    [syncDerivedForBatchItems]
+  );
 
   const getActiveFormWarehouse = () => {
     const availableWhList = isAdmin ? warehouses : authorizedWarehouses;
@@ -971,52 +1433,53 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
   useEffect(() => {
     if (!isOpen || autoCodedRowIdsRef.current.size === 0) return;
     const autoIds = autoCodedRowIdsRef.current;
+    const prev = formItemsRef.current;
+    const hasAnyAutoRow = prev.some((it) => autoIds.has(it.id) && it.materialName.trim().length > 0);
+    if (!hasAnyAutoRow) return;
+
     const wh = getActiveFormWarehouse();
     const headerCat = formCategory.trim();
+    const usedCodes = collectAllUsedCodesForForm(prev, autoIds);
+    const nameToCode = new Map<string, string>();
+    for (const row of prev) {
+      if (autoIds.has(row.id)) continue;
+      const nKey = normalizeMaterialNameLookupKey(row.materialName);
+      const cVal = cleanMaterialCode(row.materialCode);
+      if (nKey && cVal && !nameToCode.has(nKey)) {
+        nameToCode.set(nKey, cVal);
+      }
+    }
 
-    setFormItems((prev) => {
-      const hasAnyAutoRow = prev.some((it) => autoIds.has(it.id) && it.materialName.trim().length > 0);
-      if (!hasAnyAutoRow) return prev;
+    let changed = false;
+    const next = prev.map((it) => {
+      if (!autoIds.has(it.id)) return it;
+      const cleanName = cleanMaterialText(it.materialName);
+      if (!cleanName) return it;
 
-      const usedCodes = collectAllUsedCodesForForm(prev, autoIds);
-      const nameToCode = new Map<string, string>();
-      for (const row of prev) {
-        if (autoIds.has(row.id)) continue;
-        const nKey = normalizeMaterialNameLookupKey(row.materialName);
-        const cVal = cleanMaterialCode(row.materialCode);
-        if (nKey && cVal && !nameToCode.has(nKey)) {
-          nameToCode.set(nKey, cVal);
-        }
+      const nameKey = normalizeMaterialNameLookupKey(cleanName);
+      let nextCode = nameToCode.get(nameKey);
+      if (!nextCode) {
+        const effCat = (it.category || '').trim() || headerCat;
+        nextCode = generateSequentialMaterialCode({
+          usedCodes,
+          warehouse: wh,
+          category: effCat
+        });
+        nameToCode.set(nameKey, nextCode);
       }
 
-      let changed = false;
-      const next = prev.map((it) => {
-        if (!autoIds.has(it.id)) return it;
-        const cleanName = cleanMaterialText(it.materialName);
-        if (!cleanName) return it;
-
-        const nameKey = normalizeMaterialNameLookupKey(cleanName);
-        let nextCode = nameToCode.get(nameKey);
-        if (!nextCode) {
-          const effCat = (it.category || '').trim() || headerCat;
-          nextCode = generateSequentialMaterialCode({
-            usedCodes,
-            warehouse: wh,
-            category: effCat
-          });
-          nameToCode.set(nameKey, nextCode);
-        }
-
-        if (nextCode !== it.materialCode) {
-          changed = true;
-          return { ...it, materialCode: nextCode };
-        }
-        return it;
-      });
-
-      return changed ? next : prev;
+      if (nextCode !== it.materialCode) {
+        changed = true;
+        return { ...it, materialCode: nextCode };
+      }
+      return it;
     });
-  }, [selectedWarehouseId, formCategory, isOpen]);
+
+    if (changed) {
+      setFormItems(next);
+      syncDerivedForBatchItems(next);
+    }
+  }, [selectedWarehouseId, formCategory, isOpen, syncDerivedForBatchItems]);
 
   const showPasteNotice = (message: string) => {
     setPasteNotice(message);
@@ -1029,62 +1492,84 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     }, 6500);
   };
 
-  const generateCodeForRowById = (
-    rowId: string,
-    options?: { forceNew?: boolean }
-  ) => {
-    const snapshot = formItemsRef.current;
-    const targetRow = snapshot.find((it) => it.id === rowId);
-    if (!targetRow) return;
+  const generateCodeForRowById = useCallback(
+    (rowId: string, options?: { forceNew?: boolean }) => {
+      const snapshot = formItemsRef.current;
+      const rowIdx = snapshot.findIndex((it) => it.id === rowId);
+      if (rowIdx === -1) return;
+      const targetRow = snapshot[rowIdx];
 
-    const cleanName = cleanMaterialText(targetRow.materialName);
-    const nameKey = normalizeMaterialNameLookupKey(cleanName);
+      const applyCodeToRow = (nextCode: string) => {
+        const copy = [...snapshot];
+        const nextRow = { ...targetRow, materialCode: nextCode };
+        copy[rowIdx] = nextRow;
+        setFormItems(copy);
+        syncItemDirtyForRow(nextRow);
+        const delta =
+          (isBlankCodeNamedRow(nextRow) ? 1 : 0) - (isBlankCodeNamedRow(targetRow) ? 1 : 0);
+        if (delta !== 0) {
+          setBlankCodeNamedCount((c) => Math.max(0, c + delta));
+        }
+      };
 
-    if (!options?.forceNew && nameKey) {
-      const stockMatch = stockByNameMap.get(nameKey);
-      const catalogMatch = materialNameMap.get(nameKey);
-      const matchedCode = stockMatch?.materialCode || catalogMatch?.code;
-      if (matchedCode) {
-        setFormItems((prev) =>
-          prev.map((it) => (it.id === rowId ? { ...it, materialCode: matchedCode } : it))
+      const cleanName = cleanMaterialText(targetRow.materialName);
+      const nameKey = normalizeMaterialNameLookupKey(cleanName);
+
+      if (!options?.forceNew && nameKey) {
+        const stockMatch = stockByNameMapRef.current.get(nameKey);
+        const catalogMatch = materialNameMapRef.current.get(nameKey);
+        const matchedCode = stockMatch?.materialCode || catalogMatch?.code;
+        if (matchedCode) {
+          applyCodeToRow(matchedCode);
+          autoCodedRowIdsRef.current.delete(rowId);
+          return;
+        }
+
+        const sameNameRow = snapshot.find(
+          (it) =>
+            it.id !== rowId &&
+            cleanMaterialCode(it.materialCode).length > 0 &&
+            normalizeMaterialNameLookupKey(it.materialName) === nameKey
         );
-        autoCodedRowIdsRef.current.delete(rowId);
-        return;
+        if (sameNameRow) {
+          applyCodeToRow(cleanMaterialCode(sameNameRow.materialCode));
+          autoCodedRowIdsRef.current.add(rowId);
+          setFormError('');
+          return;
+        }
       }
 
-      const sameNameRow = snapshot.find(
-        (it) =>
-          it.id !== rowId &&
-          cleanMaterialCode(it.materialCode).length > 0 &&
-          normalizeMaterialNameLookupKey(it.materialName) === nameKey
-      );
-      if (sameNameRow) {
-        setFormItems((prev) =>
-          prev.map((it) =>
-            it.id === rowId ? { ...it, materialCode: cleanMaterialCode(sameNameRow.materialCode) } : it
-          )
-        );
-        autoCodedRowIdsRef.current.add(rowId);
-        setFormError('');
-        return;
-      }
-    }
+      const usedCodes = collectUsedMaterialCodeKeys({
+        materials: StorageService.getMaterials(),
+        inbounds: StorageService.getInboundReceipts(),
+        outbounds: receiptsRef.current,
+        osd: StorageService.getOsdReceipts(),
+        extraCodes: snapshot
+          .filter((it) => it.id !== rowId)
+          .map((it) => it.materialCode)
+      });
+      const activeWhList = isAdminRef.current
+        ? warehousesRef.current
+        : authorizedWarehousesRef.current;
+      const wh =
+        activeWhList.find((w) => w.id === selectedWarehouseIdRef.current) ||
+        warehousesRef.current.find((w) => w.id === selectedWarehouseIdRef.current) ||
+        activeWhList[0] ||
+        warehousesRef.current[0];
+      const effectiveCategory =
+        (targetRow.category || '').trim() || formCategoryRef.current.trim();
+      const generatedCode = generateSequentialMaterialCode({
+        usedCodes,
+        warehouse: wh,
+        category: effectiveCategory
+      });
 
-    const usedCodes = collectAllUsedCodesForForm(snapshot, rowId);
-    const wh = getActiveFormWarehouse();
-    const effectiveCategory = (targetRow.category || '').trim() || formCategory.trim();
-    const generatedCode = generateSequentialMaterialCode({
-      usedCodes,
-      warehouse: wh,
-      category: effectiveCategory
-    });
-
-    setFormItems((prev) =>
-      prev.map((it) => (it.id === rowId ? { ...it, materialCode: generatedCode } : it))
-    );
-    autoCodedRowIdsRef.current.add(rowId);
-    setFormError('');
-  };
+      applyCodeToRow(generatedCode);
+      autoCodedRowIdsRef.current.add(rowId);
+      setFormError('');
+    },
+    [syncItemDirtyForRow]
+  );
 
   const generateCodesForBlankRows = (
     itemsSnapshot?: OutboundItemDetail[],
@@ -1148,13 +1633,14 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     }
 
     if (resolvedById.size > 0) {
-      setFormItems((prev) =>
-        prev.map((it) => {
-          const generated = resolvedById.get(it.id);
-          if (!generated || it.materialCode.trim()) return it;
-          return { ...it, materialCode: generated };
-        })
-      );
+      const next = sourceItems.map((it) => {
+        const generated = resolvedById.get(it.id);
+        if (!generated || it.materialCode.trim()) return it;
+        return { ...it, materialCode: generated };
+      });
+      setFormItems(next);
+      recomputeStructuralItemsDirty(next);
+      setBlankCodeNamedCount(countBlankCodeNamedRows(next));
       setFormError('');
       if (newlyGeneratedCount > 0 && !options?.silentIfNone) {
         showPasteNotice(
@@ -1166,53 +1652,71 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     return resolvedById;
   };
 
-  const handleAutoGenerateRowMaterialCode = (rowIdx: number) => {
-    const row = formItemsRef.current[rowIdx];
-    if (!row) return;
-    generateCodeForRowById(row.id, { forceNew: true });
-  };
+  const handleAutoGenerateRowMaterialCode = useCallback(
+    (rowIdx: number) => {
+      const row = formItemsRef.current[rowIdx];
+      if (!row) return;
+      generateCodeForRowById(row.id, { forceNew: true });
+    },
+    [generateCodeForRowById]
+  );
 
-  const updateItemRow = (idx: number, field: keyof OutboundItemDetail, val: any) => {
-    setFormItems((prev) => {
-      const copy = [...prev];
+  const updateItemRow = useCallback(
+    (idx: number, field: keyof OutboundItemDetail, val: any) => {
+      const prev = formItemsRef.current;
       const prevRow = prev[idx];
-      if (!prevRow) return prev;
-      copy[idx] = { ...prevRow, [field]: val };
+      if (!prevRow) return;
+
+      const livePatch = liveRowEditsRef.current.get(prevRow.id);
+      if (livePatch && field in livePatch) {
+        delete (livePatch as Record<string, any>)[field];
+        if (Object.keys(livePatch).length === 0) {
+          liveRowEditsRef.current.delete(prevRow.id);
+        }
+      }
+
+      let nextRow: OutboundItemDetail = { ...prevRow, [field]: val };
+      const curMaterialMap = materialMapRef.current;
+      const curMaterialNameMap = materialNameMapRef.current;
+      const curStockByCodeMap = stockByCodeMapRef.current;
+      const curStockByNameMap = stockByNameMapRef.current;
+      const curStockPackageIndex = stockPackageIndexRef.current;
+      const curWhId = selectedWarehouseIdRef.current;
 
       if (field === 'materialCode') {
         const nextCode = cleanMaterialCode(String(val || ''));
         if (nextCode) {
           autoCodedRowIdsRef.current.delete(prevRow.id);
         }
-        const found = materialMap.get(normKey(nextCode));
-        const stockHit = stockByCodeMap.get(normKey(nextCode));
+        const found = curMaterialMap.get(normKey(nextCode));
+        const stockHit = curStockByCodeMap.get(normKey(nextCode));
         const pkgMatches = nextCode
           ? findAvailablePackagesForMaterial({
-              index: stockPackageIndex,
+              index: curStockPackageIndex,
               materialCode: nextCode,
-              selectedWarehouseId,
+              selectedWarehouseId: curWhId,
               limit: 2
             })
           : [];
 
         if (found) {
-          copy[idx].materialName = found.name;
-          copy[idx].unit = found.unit;
-          if (found.category) copy[idx].category = found.category;
-          if (found.drawingNo && found.drawingNo !== 'N/A') copy[idx].drawingNo = found.drawingNo;
-          if (found.unitWeightKg && copy[idx].quantity) {
-            copy[idx].weightKg = Math.round(found.unitWeightKg * roundQty(copy[idx].quantity) * 100) / 100;
+          nextRow.materialName = found.name;
+          nextRow.unit = found.unit;
+          if (found.category) nextRow.category = found.category;
+          if (found.drawingNo && found.drawingNo !== 'N/A') nextRow.drawingNo = found.drawingNo;
+          if (found.unitWeightKg && nextRow.quantity) {
+            nextRow.weightKg = Math.round(found.unitWeightKg * roundQty(nextRow.quantity) * 100) / 100;
           }
         } else if (stockHit) {
-          copy[idx].materialName = stockHit.materialName;
-          copy[idx].unit = stockHit.unit;
-          if (stockHit.category) copy[idx].category = stockHit.category;
-          if (stockHit.drawingNo && stockHit.drawingNo !== 'N/A') copy[idx].drawingNo = stockHit.drawingNo;
+          nextRow.materialName = stockHit.materialName;
+          nextRow.unit = stockHit.unit;
+          if (stockHit.category) nextRow.category = stockHit.category;
+          if (stockHit.drawingNo && stockHit.drawingNo !== 'N/A') nextRow.drawingNo = stockHit.drawingNo;
         }
 
         if (pkgMatches.length === 1 && pkgMatches[0].inSelectedWarehouse) {
-          copy[idx] = applySuggestedPackageToOutboundRow(
-            copy[idx],
+          nextRow = applySuggestedPackageToOutboundRow(
+            nextRow,
             pkgMatches[0].stock,
             pkgMatches[0].remainingQty
           );
@@ -1220,9 +1724,9 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
           pkgMatches.length === 0 &&
           found?.packageNo &&
           found.packageNo !== 'N/A' &&
-          (!copy[idx].packageNo || copy[idx].packageNo === 'N/A')
+          (!nextRow.packageNo || nextRow.packageNo === 'N/A')
         ) {
-          copy[idx].packageNo = found.packageNo;
+          nextRow.packageNo = found.packageNo;
         }
       }
 
@@ -1234,80 +1738,65 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
 
         if (canAutoFillCode) {
           const nameKey = normalizeMaterialNameLookupKey(cleanName);
-          const stockByName = nameKey ? stockByNameMap.get(nameKey) : undefined;
-          const catByName = nameKey ? materialNameMap.get(nameKey) : undefined;
+          const stockByName = nameKey ? curStockByNameMap.get(nameKey) : undefined;
+          const catByName = nameKey ? curMaterialNameMap.get(nameKey) : undefined;
 
           if (stockByName) {
-            copy[idx].materialCode = stockByName.materialCode;
-            if (!copy[idx].unit.trim() && stockByName.unit) copy[idx].unit = stockByName.unit;
+            nextRow.materialCode = stockByName.materialCode;
+            if (!nextRow.unit.trim() && stockByName.unit) nextRow.unit = stockByName.unit;
             const pkgMatches = findAvailablePackagesForMaterial({
-              index: stockPackageIndex,
+              index: curStockPackageIndex,
               materialCode: stockByName.materialCode,
               materialName: stockByName.materialName,
-              selectedWarehouseId,
+              selectedWarehouseId: curWhId,
               limit: 2
             });
             if (pkgMatches.length === 1 && pkgMatches[0].inSelectedWarehouse) {
-              copy[idx] = applySuggestedPackageToOutboundRow(
-                copy[idx],
+              nextRow = applySuggestedPackageToOutboundRow(
+                nextRow,
                 pkgMatches[0].stock,
                 pkgMatches[0].remainingQty
               );
-            } else if ((!copy[idx].drawingNo || copy[idx].drawingNo === 'N/A') && stockByName.drawingNo) {
-              copy[idx].drawingNo = stockByName.drawingNo;
+            } else if ((!nextRow.drawingNo || nextRow.drawingNo === 'N/A') && stockByName.drawingNo) {
+              nextRow.drawingNo = stockByName.drawingNo;
             }
             autoCodedRowIdsRef.current.delete(prevRow.id);
           } else if (catByName) {
-            copy[idx].materialCode = catByName.code;
-            if (!copy[idx].unit.trim() && catByName.unit) copy[idx].unit = catByName.unit;
+            nextRow.materialCode = catByName.code;
+            if (!nextRow.unit.trim() && catByName.unit) nextRow.unit = catByName.unit;
             const pkgMatches = findAvailablePackagesForMaterial({
-              index: stockPackageIndex,
+              index: curStockPackageIndex,
               materialCode: catByName.code,
               materialName: catByName.name,
-              selectedWarehouseId,
+              selectedWarehouseId: curWhId,
               limit: 2
             });
             if (pkgMatches.length === 1 && pkgMatches[0].inSelectedWarehouse) {
-              copy[idx] = applySuggestedPackageToOutboundRow(
-                copy[idx],
+              nextRow = applySuggestedPackageToOutboundRow(
+                nextRow,
                 pkgMatches[0].stock,
                 pkgMatches[0].remainingQty
               );
             } else {
               if (
                 pkgMatches.length === 0 &&
-                (!copy[idx].packageNo || copy[idx].packageNo === 'N/A') &&
+                (!nextRow.packageNo || nextRow.packageNo === 'N/A') &&
                 catByName.packageNo &&
                 catByName.packageNo !== 'N/A'
               ) {
-                copy[idx].packageNo = catByName.packageNo;
+                nextRow.packageNo = catByName.packageNo;
               }
-              if ((!copy[idx].drawingNo || copy[idx].drawingNo === 'N/A') && catByName.drawingNo) {
-                copy[idx].drawingNo = catByName.drawingNo;
+              if ((!nextRow.drawingNo || nextRow.drawingNo === 'N/A') && catByName.drawingNo) {
+                nextRow.drawingNo = catByName.drawingNo;
               }
             }
             autoCodedRowIdsRef.current.delete(prevRow.id);
-          } else if (!cleanName) {
-            if (autoCodedRowIdsRef.current.has(prevRow.id)) {
-              copy[idx].materialCode = '';
-              autoCodedRowIdsRef.current.delete(prevRow.id);
-            }
-          } else {
-            const sameNameRow = copy.find(
-              (other, otherIdx) =>
-                otherIdx !== idx &&
-                cleanMaterialCode(other.materialCode).length > 0 &&
-                normalizeMaterialNameLookupKey(other.materialName) === nameKey
-            );
-            if (sameNameRow) {
-              copy[idx].materialCode = cleanMaterialCode(sameNameRow.materialCode);
-              autoCodedRowIdsRef.current.add(prevRow.id);
-            } else if (autoCodedRowIdsRef.current.has(prevRow.id)) {
-              // Không tự sinh mã mới khi người dùng đang gõ dở tên vật tư xuất để tránh tạo mã ảo lệch với phiếu nhập
-              copy[idx].materialCode = '';
-              autoCodedRowIdsRef.current.delete(prevRow.id);
-            }
+          } else if (!cleanName && autoCodedRowIdsRef.current.has(prevRow.id)) {
+            nextRow.materialCode = '';
+            autoCodedRowIdsRef.current.delete(prevRow.id);
           }
+          // Tra cứu trùng tên trong phiếu sẽ chạy khi rời ô (onBlur)
+          // để tránh quét 50.000 dòng trong mỗi nhịp gõ phím.
         }
       }
 
@@ -1315,122 +1804,300 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
         const nextQty = Math.max(0, roundQty(val));
         const prevQty = roundQty(prevRow.quantity);
         const currW = Number(prevRow.weightKg) || 0;
-        const found = materialMap.get(normKey(copy[idx].materialCode));
+        const found = curMaterialMap.get(normKey(nextRow.materialCode));
         if (found && found.unitWeightKg && found.unitWeightKg > 0) {
           const prevAutoW = Math.round(found.unitWeightKg * prevQty * 100) / 100;
           if (currW === 0 || Math.abs(currW - prevAutoW) < 0.05) {
-            copy[idx].weightKg = Math.round(found.unitWeightKg * nextQty * 100) / 100;
+            nextRow.weightKg = Math.round(found.unitWeightKg * nextQty * 100) / 100;
           } else if (prevQty > 0 && currW > 0 && nextQty > 0) {
-            copy[idx].weightKg = Math.round((currW / prevQty) * nextQty * 100) / 100;
+            nextRow.weightKg = Math.round((currW / prevQty) * nextQty * 100) / 100;
           }
         } else if (prevQty > 0 && currW > 0 && nextQty > 0) {
-          copy[idx].weightKg = Math.round((currW / prevQty) * nextQty * 100) / 100;
+          nextRow.weightKg = Math.round((currW / prevQty) * nextQty * 100) / 100;
         }
       }
 
-      return copy;
-    });
-  };
-
-  const handleSelectSuggestedPackage = (rowIdx: number, suggestion: PackageSuggestionItem) => {
-    const targetRow = formItemsRef.current[rowIdx];
-    if (targetRow && suggestion.stock.materialCode) {
-      autoCodedRowIdsRef.current.delete(targetRow.id);
-    }
-
-    setFormItems((prev) => {
       const copy = [...prev];
-      const prevRow = prev[rowIdx];
-      if (!prevRow) return prev;
-      copy[rowIdx] = applySuggestedPackageToOutboundRow(
-        prevRow,
+      copy[idx] = nextRow;
+      setFormItems(copy);
+      syncItemDirtyForRow(nextRow);
+
+      const blankDelta =
+        (isBlankCodeNamedRow(nextRow) ? 1 : 0) - (isBlankCodeNamedRow(prevRow) ? 1 : 0);
+      if (blankDelta !== 0) {
+        setBlankCodeNamedCount((c) => Math.max(0, c + blankDelta));
+      }
+
+      if (
+        field === 'quantity' ||
+        field === 'weightKg' ||
+        field === 'materialCode' ||
+        field === 'materialName'
+      ) {
+        applyTotalsDeltaForRow(prevRow, nextRow);
+      }
+
+      if (field === 'packageNo' && activePkgInputRef.current) {
+        openPackageDropdown(idx, activePkgInputRef.current, true);
+      }
+    },
+    [syncItemDirtyForRow, applyTotalsDeltaForRow, openPackageDropdown]
+  );
+
+  const handleMaterialNameBlur = useCallback(
+    (idx: number) => {
+      const snapshot = formItemsRef.current;
+      const row = snapshot[idx];
+      if (!row) return;
+      const cleanName = cleanMaterialText(row.materialName);
+      if (!cleanName) return;
+      const canAutoFillCode =
+        !row.materialCode.trim() || autoCodedRowIdsRef.current.has(row.id);
+      if (!canAutoFillCode) return;
+
+      const nameKey = normalizeMaterialNameLookupKey(cleanName);
+      if (
+        !nameKey ||
+        stockByNameMapRef.current.has(nameKey) ||
+        materialNameMapRef.current.has(nameKey)
+      ) {
+        return;
+      }
+
+      const sameNameRow = snapshot.find(
+        (other, otherIdx) =>
+          otherIdx !== idx &&
+          cleanMaterialCode(other.materialCode).length > 0 &&
+          normalizeMaterialNameLookupKey(other.materialName) === nameKey
+      );
+      if (sameNameRow) {
+        const nextCode = cleanMaterialCode(sameNameRow.materialCode);
+        if (nextCode === row.materialCode) return;
+        const copy = [...snapshot];
+        const nextRow = { ...row, materialCode: nextCode };
+        copy[idx] = nextRow;
+        autoCodedRowIdsRef.current.add(row.id);
+        setFormItems(copy);
+        syncItemDirtyForRow(nextRow);
+        const blankDelta =
+          (isBlankCodeNamedRow(nextRow) ? 1 : 0) - (isBlankCodeNamedRow(row) ? 1 : 0);
+        if (blankDelta !== 0) {
+          setBlankCodeNamedCount((c) => Math.max(0, c + blankDelta));
+        }
+      } else if (autoCodedRowIdsRef.current.has(row.id) && row.materialCode) {
+        const copy = [...snapshot];
+        const nextRow = { ...row, materialCode: '' };
+        copy[idx] = nextRow;
+        autoCodedRowIdsRef.current.delete(row.id);
+        setFormItems(copy);
+        syncItemDirtyForRow(nextRow);
+        const blankDelta =
+          (isBlankCodeNamedRow(nextRow) ? 1 : 0) - (isBlankCodeNamedRow(row) ? 1 : 0);
+        if (blankDelta !== 0) {
+          setBlankCodeNamedCount((c) => Math.max(0, c + blankDelta));
+        }
+      }
+    },
+    [syncItemDirtyForRow]
+  );
+
+  const handleSelectSuggestedPackage = useCallback(
+    (rowIdx: number, suggestion: PackageSuggestionItem) => {
+      const prev = formItemsRef.current;
+      const targetRow = prev[rowIdx];
+      if (!targetRow) return;
+      if (suggestion.stock.materialCode) {
+        autoCodedRowIdsRef.current.delete(targetRow.id);
+      }
+      const livePatch = liveRowEditsRef.current.get(targetRow.id);
+      if (livePatch) {
+        delete (livePatch as Record<string, any>).packageNo;
+        if (Object.keys(livePatch).length === 0) {
+          liveRowEditsRef.current.delete(targetRow.id);
+        }
+      }
+
+      const nextRow = applySuggestedPackageToOutboundRow(
+        targetRow,
         suggestion.stock,
         suggestion.remainingQty
       );
-      return copy;
-    });
+      const copy = [...prev];
+      copy[rowIdx] = nextRow;
+      setFormItems(copy);
+      syncItemDirtyForRow(nextRow);
+      applyTotalsDeltaForRow(targetRow, nextRow);
+      const blankDelta =
+        (isBlankCodeNamedRow(nextRow) ? 1 : 0) - (isBlankCodeNamedRow(targetRow) ? 1 : 0);
+      if (blankDelta !== 0) {
+        setBlankCodeNamedCount((c) => Math.max(0, c + blankDelta));
+      }
 
-    if (
-      !suggestion.inSelectedWarehouse &&
-      suggestion.stock.warehouseId &&
-      (!selectedWarehouseId || formItemsRef.current.length <= 1)
-    ) {
-      setSelectedWarehouseId(suggestion.stock.warehouseId);
-    }
+      if (
+        !suggestion.inSelectedWarehouse &&
+        suggestion.stock.warehouseId &&
+        (!selectedWarehouseIdRef.current || prev.length <= 1)
+      ) {
+        setSelectedWarehouseId(suggestion.stock.warehouseId);
+      }
 
-    setFormError('');
-    closePackageDropdown();
-  };
+      setFormError('');
+      closePackageDropdown();
+    },
+    [syncItemDirtyForRow, applyTotalsDeltaForRow, closePackageDropdown]
+  );
 
-  const executeExcelPasteAt = (
-    rawText: string,
-    startRowIndex: number,
-    startField: OutboundPasteField
-  ): boolean => {
-    if (!shouldHandleBulkExcelPaste(rawText)) return false;
-    const grid = parseExcelClipboardGrid(rawText);
-    if (grid.length === 0) return false;
+  const handleTogglePkgDropdown = useCallback(
+    (rowIdx: number, inputEl: HTMLInputElement | null, isThisRowOpen: boolean) => {
+      if (isThisRowOpen) {
+        closePackageDropdown();
+      } else {
+        inputEl?.focus();
+        openPackageDropdown(rowIdx, inputEl, false);
+      }
+    },
+    [closePackageDropdown, openPackageDropdown]
+  );
 
-    const result = applyExcelPasteToOutboundItems({
-      existingItems: formItems,
-      startRowIndex,
-      startField,
-      grid,
-      createBlankRow: (idxOffset) => createBlankOutboundItem(idxOffset),
-      findStockByCode: (code) => stockByCodeMap.get(normKey(code)),
-      findStockByName: (name) =>
-        stockByNameMap.get(normalizeMaterialNameLookupKey(name)),
-      findMaterialByCode: (code) => materialMap.get(normKey(code)),
-      findMaterialByName: (name) =>
-        materialNameMap.get(normalizeMaterialNameLookupKey(name))
-    });
+  const activePkgSuggestionsRef = useRef<PackageSuggestionItem[]>([]);
+  activePkgSuggestionsRef.current = activePkgSuggestions;
+  const highlightedPkgIdxRef = useRef(highlightedPkgIdx);
+  highlightedPkgIdxRef.current = highlightedPkgIdx;
 
-    if (result.pastedRowCount === 0) return false;
+  const handlePkgKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLInputElement>, rowIdx: number, isThisRowOpen: boolean) => {
+      if (!isThisRowOpen) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          openPackageDropdown(rowIdx, e.currentTarget, false);
+        }
+        return;
+      }
+      const suggestions = activePkgSuggestionsRef.current;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (suggestions.length > 0) {
+          setHighlightedPkgIdx((prev) => (prev + 1) % suggestions.length);
+        }
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (suggestions.length > 0) {
+          setHighlightedPkgIdx((prev) => (prev - 1 + suggestions.length) % suggestions.length);
+        }
+      } else if (e.key === 'Enter' && suggestions.length > 0) {
+        e.preventDefault();
+        const chosen = suggestions[highlightedPkgIdxRef.current] || suggestions[0];
+        if (chosen) {
+          handleSelectSuggestedPackage(rowIdx, chosen);
+        }
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closePackageDropdown();
+      } else if (e.key === 'Tab') {
+        closePackageDropdown();
+      }
+    },
+    [openPackageDropdown, handleSelectSuggestedPackage, closePackageDropdown]
+  );
 
-    setFormItems(result.items);
-    setFormError('');
-    if (formItemSearch.trim()) {
-      setFormItemSearch('');
-    }
-    const targetPage = Math.max(1, Math.ceil((startRowIndex + 1) / FORM_ITEM_PAGE_SIZE));
-    setFormItemPage(targetPage);
+  const executeExcelPasteAt = useCallback(
+    (
+      rawText: string,
+      startRowIndex: number,
+      startField: OutboundPasteField
+    ): boolean => {
+      if (!shouldHandleBulkExcelPaste(rawText)) return false;
+      const grid = parseExcelClipboardGrid(rawText);
+      if (grid.length === 0) return false;
 
-    const details: string[] = [];
-    if (result.addedRowCount > 0) {
-      details.push(`tự động thêm ${result.addedRowCount.toLocaleString('vi-VN')} dòng mới`);
-    }
-    if (result.matchedStockCount > 0) {
-      details.push(`khớp ${result.matchedStockCount.toLocaleString('vi-VN')} vật tư từ Tồn kho`);
-    }
-    if (result.matchedCatalogCount > 0) {
-      details.push(`khớp ${result.matchedCatalogCount.toLocaleString('vi-VN')} vật tư từ Danh mục`);
-    }
-    const blankCodePastedCount = result.items.filter(
-      (it) => !it.materialCode.trim() && it.materialName.trim().length > 0
-    ).length;
+      const curStockByCodeMap = stockByCodeMapRef.current;
+      const curStockByNameMap = stockByNameMapRef.current;
+      const curMaterialMap = materialMapRef.current;
+      const curMaterialNameMap = materialNameMapRef.current;
 
-    if (blankCodePastedCount > 0) {
-      generateCodesForBlankRows(result.items, { silentIfNone: true });
-      details.push(`tự tạo mã cho ${blankCodePastedCount.toLocaleString('vi-VN')} vật tư mới`);
-    }
+      const result = applyExcelPasteToOutboundItems({
+        existingItems: formItemsRef.current,
+        startRowIndex,
+        startField,
+        grid,
+        createBlankRow: (idxOffset) => ({
+          id: `out-item-${Date.now()}-${idxOffset}-${Math.random().toString(36).substring(2, 6)}`,
+          materialCode: '',
+          materialName: '',
+          unit: 'Ống',
+          batchCode: '',
+          packingListNo: 'N/A',
+          shipment: 'N/A',
+          packageNo: '',
+          packageName: '',
+          category: (liveHeaderRef.current.formCategory ?? formCategory).trim() || 'Vật tư dự án',
+          drawingNo: 'N/A',
+          manufacturer: 'N/A',
+          supplier: 'N/A',
+          quantity: 1,
+          weightKg: 0,
+          purpose: '',
+          note: ''
+        }),
+        findStockByCode: (code) => curStockByCodeMap.get(normKey(code)),
+        findStockByName: (name) =>
+          curStockByNameMap.get(normalizeMaterialNameLookupKey(name)),
+        findMaterialByCode: (code) => curMaterialMap.get(normKey(code)),
+        findMaterialByName: (name) =>
+          curMaterialNameMap.get(normalizeMaterialNameLookupKey(name))
+      });
 
-    const suffix = details.length > 0 ? ` (${details.join(' · ')})` : '';
-    showPasteNotice(
-      `Đã dán ${result.pastedRowCount.toLocaleString('vi-VN')} dòng từ Excel${suffix}.`
-    );
-    return true;
-  };
+      if (result.pastedRowCount === 0) return false;
 
-  const handleItemCellPaste = (
-    e: React.ClipboardEvent<HTMLInputElement>,
-    realIdx: number,
-    field: OutboundPasteField
-  ) => {
-    const rawText = e.clipboardData?.getData('text/plain') || '';
-    if (!shouldHandleBulkExcelPaste(rawText)) return;
-    e.preventDefault();
-    executeExcelPasteAt(rawText, realIdx, field);
-  };
+      setFormItems(result.items);
+      syncDerivedForBatchItems(result.items);
+      setFormError('');
+      if (formItemSearch.trim()) {
+        setFormItemSearch('');
+      }
+      const targetPage = Math.max(1, Math.ceil((startRowIndex + 1) / FORM_ITEM_PAGE_SIZE));
+      setFormItemPage(targetPage);
+
+      const details: string[] = [];
+      if (result.addedRowCount > 0) {
+        details.push(`tự động thêm ${result.addedRowCount.toLocaleString('vi-VN')} dòng mới`);
+      }
+      if (result.matchedStockCount > 0) {
+        details.push(`khớp ${result.matchedStockCount.toLocaleString('vi-VN')} vật tư từ Tồn kho`);
+      }
+      if (result.matchedCatalogCount > 0) {
+        details.push(`khớp ${result.matchedCatalogCount.toLocaleString('vi-VN')} vật tư từ Danh mục`);
+      }
+      const blankCodePastedCount = countBlankCodeNamedRows(result.items);
+
+      if (blankCodePastedCount > 0) {
+        generateCodesForBlankRows(result.items, { silentIfNone: true });
+        details.push(`tự tạo mã cho ${blankCodePastedCount.toLocaleString('vi-VN')} vật tư mới`);
+      }
+
+      const suffix = details.length > 0 ? ` (${details.join(' · ')})` : '';
+      showPasteNotice(
+        `Đã dán ${result.pastedRowCount.toLocaleString('vi-VN')} dòng từ Excel${suffix}.`
+      );
+      return true;
+    },
+    [formCategory, formItemSearch, syncDerivedForBatchItems]
+  );
+
+  const handleItemCellPaste = useCallback(
+    (
+      e: React.ClipboardEvent<HTMLInputElement>,
+      realIdx: number,
+      field: OutboundPasteField
+    ) => {
+      const rawText = e.clipboardData?.getData('text/plain') || '';
+      if (!shouldHandleBulkExcelPaste(rawText)) return;
+      e.preventDefault();
+      executeExcelPasteAt(rawText, realIdx, field);
+    },
+    [executeExcelPasteAt]
+  );
 
   const handleQuickStockPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
     const rawText = e.clipboardData?.getData('text/plain') || '';
@@ -1473,7 +2140,16 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
 
   const handleSaveCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmedCode = issueCode.trim();
+    const liveH = liveHeaderRef.current;
+    const effIssueCode = liveH.issueCode ?? issueCode;
+    const effDept = liveH.formDepartmentName ?? formDepartmentName;
+    const effRecipientName = liveH.recipientName ?? recipientName;
+    const effRecipientDept = liveH.recipientDepartment ?? recipientDepartment;
+    const effRequestNo = liveH.formRequestNo ?? formRequestNo;
+    const effNotes = liveH.formNotes ?? formNotes;
+    const effCategory = liveH.formCategory ?? formCategory;
+
+    const trimmedCode = effIssueCode.trim();
     if (!trimmedCode) {
       setFormError('Số phiếu xuất không được để trống.');
       return;
@@ -1484,16 +2160,25 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       );
       return;
     }
-    const trimmedReqNo = formRequestNo.trim();
+    const trimmedReqNo = effRequestNo.trim();
     if (trimmedReqNo && normKey(trimmedCode) === normKey(trimmedReqNo)) {
       setFormError('Số Phiếu Xuất không được trùng với Số PYC/PĐX.');
       return;
     }
-    if (!editingReceipt && !recipientName.trim()) {
+    if (!editingReceipt && !effRecipientName.trim()) {
       setFormError('Vui lòng nhập họ tên Người nhận.');
       return;
     }
-    if (formItems.length === 0) {
+
+    let currentItems = formItemsRef.current;
+    if (liveRowEditsRef.current.size > 0) {
+      currentItems = currentItems.map((it) => {
+        const patch = liveRowEditsRef.current.get(it.id);
+        return patch ? { ...it, ...patch } : it;
+      });
+    }
+
+    if (currentItems.length === 0) {
       setFormError('Vui lòng chọn từ tồn kho hoặc thêm ít nhất một dòng vật tư xuất.');
       return;
     }
@@ -1516,8 +2201,8 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       return;
     }
 
-    for (let i = 0; i < formItems.length; i++) {
-      const it = formItems[i];
+    for (let i = 0; i < currentItems.length; i++) {
+      const it = currentItems[i];
       if (!it.materialName.trim()) {
         setFormError(`Dòng số ${i + 1}: Vui lòng nhập Tên vật tư.`);
         return;
@@ -1541,10 +2226,8 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       return;
     }
 
-    let workingFormItems = formItems;
-    const hasBlankCodes = workingFormItems.some(
-      (it) => !it.materialCode.trim() && it.materialName.trim().length > 0
-    );
+    let workingFormItems = currentItems;
+    const hasBlankCodes = workingFormItems.some(isBlankCodeNamedRow);
     if (hasBlankCodes) {
       const resolvedMap = generateCodesForBlankRows(workingFormItems, { silentIfNone: true });
       workingFormItems = workingFormItems.map((it) => {
@@ -1560,7 +2243,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       osd: StorageService.getOsdReceipts(),
       extraCodes: workingFormItems.map((it) => it.materialCode)
     });
-    const headerCat = formCategory.trim();
+    const headerCat = effCategory.trim();
     const normalizedItems: OutboundItemDetail[] = workingFormItems.map((it) => {
       const batch = cleanMaterialText(it.batchCode);
       const pkg = cleanMaterialText(it.packageNo);
@@ -1596,7 +2279,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     });
 
     const sums = sumOutboundItems(normalizedItems);
-    const deptHeader = formDepartmentName.trim();
+    const deptHeader = effDept.trim();
     const editorName = currentUser?.fullName || 'Võ Dương Phú';
     const actorUserCode = getCurrentUserIdentifier(currentUser) || editorName;
 
@@ -1608,15 +2291,15 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
         warehouseId: wh?.id || editingReceipt.warehouseId || 'wh-01',
         warehouseName: wh?.name || editingReceipt.warehouseName || 'Kho Dự Án',
         departmentName: deptHeader,
-        requestNo: formRequestNo.trim(),
+        requestNo: effRequestNo.trim(),
         outboundType: formOutboundType,
         projectName: deptHeader || editingReceipt.projectName || '',
         recipientDepartment:
-          recipientDepartment.trim() || editingReceipt.recipientDepartment || 'Tổ thi công',
-        recipientName: recipientName.trim(),
+          effRecipientDept.trim() || editingReceipt.recipientDepartment || 'Tổ thi công',
+        recipientName: effRecipientName.trim(),
         issuerName: editingReceipt.issuerName || editorName,
-        category: formCategory.trim(),
-        notes: formNotes.trim(),
+        category: effCategory.trim(),
+        notes: effNotes.trim(),
         items: normalizedItems,
         packingListSummary: buildPackingListSummary(normalizedItems),
         totalQuantity: sums.totalQuantity,
@@ -1626,7 +2309,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       };
 
       StorageService.updateOutboundReceipt(editingReceipt.id, updatedReceipt);
-      initialFormSnapshotRef.current = null;
+      clearDirtyBaselines();
       const refreshed =
         StorageService.getOutboundReceipts().find((r) => r.id === editingReceipt.id) ||
         StorageService.getOutboundReceipts().find(
@@ -1646,14 +2329,14 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       warehouseId: wh?.id || 'wh-01',
       warehouseName: wh?.name || 'Kho Dự Án',
       departmentName: deptHeader,
-      requestNo: formRequestNo.trim(),
+      requestNo: effRequestNo.trim(),
       outboundType: formOutboundType,
       projectName: deptHeader,
-      recipientDepartment: recipientDepartment.trim() || 'Tổ thi công',
-      recipientName: recipientName.trim(),
+      recipientDepartment: effRecipientDept.trim() || 'Tổ thi công',
+      recipientName: effRecipientName.trim(),
       issuerName: editorName,
-      category: formCategory.trim(),
-      notes: formNotes.trim(),
+      category: effCategory.trim(),
+      notes: effNotes.trim(),
       items: normalizedItems,
       packingListSummary: buildPackingListSummary(normalizedItems),
       totalQuantity: sums.totalQuantity,
@@ -1663,7 +2346,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     };
 
     StorageService.addOutboundReceipt(newReceipt);
-    initialFormSnapshotRef.current = null;
+    clearDirtyBaselines();
     onToast?.(`Đã lập phiếu xuất kho "${trimmedCode}" thành công!`, 'success');
     onSaved?.(newReceipt, 'create');
     onClose();
@@ -1729,6 +2412,20 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     return out;
   }, [isOpen, isQuickStockOpen, quickStockQuery, stockRecords, selectedWarehouseId, isAdmin, allowedWarehouseIds, warehouses, currentUser]);
 
+  const quickStockAddedKeySet = useMemo(() => {
+    const matched = new Set<string>();
+    if (!isOpen || !isQuickStockOpen || quickStockSuggestions.length === 0) return matched;
+    const needed = new Set<string>();
+    for (let i = 0; i < quickStockSuggestions.length; i++) {
+      needed.add(getStockItemMatchKey(quickStockSuggestions[i]));
+    }
+    for (let i = 0; i < formItems.length && matched.size < needed.size; i++) {
+      const k = getStockItemMatchKey(formItems[i]);
+      if (needed.has(k)) matched.add(k);
+    }
+    return matched;
+  }, [isOpen, isQuickStockOpen, quickStockSuggestions, formItems]);
+
   const pagedStockForPicker = useMemo(() => {
     const start = (stockPage - 1) * stockPageSize;
     return availableStockForPicker.slice(start, start + stockPageSize);
@@ -1764,50 +2461,25 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
 
   const toggleSelectStockPage = () => {
     if (pagedStockForPicker.length === 0) return;
+    const prev = formItemsRef.current;
 
     if (isAllStockPageSelected) {
       const pageKeys = new Set<string>();
       for (let i = 0; i < pagedStockForPicker.length; i++) {
         pageKeys.add(getStockItemMatchKey(pagedStockForPicker[i]));
       }
-      setFormItems((prev) => prev.filter((it) => !pageKeys.has(getStockItemMatchKey(it))));
+      const next = prev.filter((it) => !pageKeys.has(getStockItemMatchKey(it)));
+      setFormItems(next);
+      syncDerivedForBatchItems(next);
     } else {
       setFormItemSearch('');
-      setFormItems((prev) => {
-        const existingKeys = new Set<string>();
-        for (let i = 0; i < prev.length; i++) {
-          existingKeys.add(getStockItemMatchKey(prev[i]));
-        }
-        const additions: OutboundItemDetail[] = [];
-        for (let i = 0; i < pagedStockForPicker.length; i++) {
-          const st = pagedStockForPicker[i];
-          if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) continue;
-          const k = getStockItemMatchKey(st);
-          if (!existingKeys.has(k)) {
-            existingKeys.add(k);
-            additions.push(buildOutboundItemFromStock(st, prev.length + additions.length));
-          }
-        }
-        if (additions.length === 0) return prev;
-        const next = [...prev, ...additions];
-        setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
-        return next;
-      });
-      setFormError('');
-    }
-  };
-
-  const selectAllFilteredStock = () => {
-    if (availableStockForPicker.length === 0) return;
-    setFormItemSearch('');
-    setFormItems((prev) => {
       const existingKeys = new Set<string>();
       for (let i = 0; i < prev.length; i++) {
         existingKeys.add(getStockItemMatchKey(prev[i]));
       }
       const additions: OutboundItemDetail[] = [];
-      for (let i = 0; i < availableStockForPicker.length; i++) {
-        const st = availableStockForPicker[i];
+      for (let i = 0; i < pagedStockForPicker.length; i++) {
+        const st = pagedStockForPicker[i];
         if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) continue;
         const k = getStockItemMatchKey(st);
         if (!existingKeys.has(k)) {
@@ -1815,11 +2487,38 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
           additions.push(buildOutboundItemFromStock(st, prev.length + additions.length));
         }
       }
-      if (additions.length === 0) return prev;
+      if (additions.length === 0) return;
       const next = [...prev, ...additions];
+      setFormItems(next);
       setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
-      return next;
-    });
+      syncDerivedForBatchItems(next);
+      setFormError('');
+    }
+  };
+
+  const selectAllFilteredStock = () => {
+    if (availableStockForPicker.length === 0) return;
+    setFormItemSearch('');
+    const prev = formItemsRef.current;
+    const existingKeys = new Set<string>();
+    for (let i = 0; i < prev.length; i++) {
+      existingKeys.add(getStockItemMatchKey(prev[i]));
+    }
+    const additions: OutboundItemDetail[] = [];
+    for (let i = 0; i < availableStockForPicker.length; i++) {
+      const st = availableStockForPicker[i];
+      if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) continue;
+      const k = getStockItemMatchKey(st);
+      if (!existingKeys.has(k)) {
+        existingKeys.add(k);
+        additions.push(buildOutboundItemFromStock(st, prev.length + additions.length));
+      }
+    }
+    if (additions.length === 0) return;
+    const next = [...prev, ...additions];
+    setFormItems(next);
+    setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
+    syncDerivedForBatchItems(next);
     setFormError('');
   };
 
@@ -1829,39 +2528,54 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     for (let i = 0; i < availableStockForPicker.length; i++) {
       filterKeys.add(getStockItemMatchKey(availableStockForPicker[i]));
     }
-    setFormItems((prev) => prev.filter((it) => !filterKeys.has(getStockItemMatchKey(it))));
+    const next = formItemsRef.current.filter((it) => !filterKeys.has(getStockItemMatchKey(it)));
+    setFormItems(next);
+    syncDerivedForBatchItems(next);
   };
 
-  // Lọc & phân trang các dòng vật tư trong form Lập / Sửa Phiếu Xuất
-  const indexedFormItems = useMemo(() => {
+  // Lọc & phân trang các dòng vật tư trong form Lập / Sửa Phiếu Xuất (chỉ quét khi có từ khóa lọc)
+  const filteredItemIndices = useMemo<number[] | null>(() => {
     const searchTerms = buildNormalizedSearchTerms(formItemSearch);
-    const out: { item: OutboundItemDetail; realIdx: number }[] = [];
+    if (!searchTerms) return null;
+    const out: number[] = [];
     for (let i = 0; i < formItems.length; i++) {
       const it = formItems[i];
-      if (searchTerms) {
-        const hit =
-          matchesSearchField(it.materialCode, searchTerms) ||
-          matchesSearchField(it.materialName, searchTerms) ||
-          matchesSearchField(it.batchCode, searchTerms) ||
-          matchesSearchField(it.packageNo, searchTerms) ||
-          matchesSearchField(it.drawingNo, searchTerms) ||
-          matchesSearchField(it.note, searchTerms);
-        if (!hit) continue;
-      }
-      out.push({ item: it, realIdx: i });
+      const hit =
+        matchesSearchField(it.materialCode, searchTerms) ||
+        matchesSearchField(it.materialName, searchTerms) ||
+        matchesSearchField(it.batchCode, searchTerms) ||
+        matchesSearchField(it.packageNo, searchTerms) ||
+        matchesSearchField(it.drawingNo, searchTerms) ||
+        matchesSearchField(it.note, searchTerms);
+      if (hit) out.push(i);
     }
     return out;
   }, [formItems, formItemSearch]);
 
-  const totalFormItemPages = Math.max(1, Math.ceil(indexedFormItems.length / FORM_ITEM_PAGE_SIZE));
+  const totalFilteredFormItems =
+    filteredItemIndices !== null ? filteredItemIndices.length : formItems.length;
+  const totalFormItemPages = Math.max(1, Math.ceil(totalFilteredFormItems / FORM_ITEM_PAGE_SIZE));
   const safeFormItemPage = Math.min(formItemPage, totalFormItemPages);
 
   const visibleFormItems = useMemo(() => {
     const start = (safeFormItemPage - 1) * FORM_ITEM_PAGE_SIZE;
-    return indexedFormItems.slice(start, start + FORM_ITEM_PAGE_SIZE);
-  }, [indexedFormItems, safeFormItemPage]);
-
-  const formTotals = useMemo(() => sumOutboundItems(formItems), [formItems]);
+    const end = start + FORM_ITEM_PAGE_SIZE;
+    const out: { item: OutboundItemDetail; realIdx: number }[] = [];
+    if (filteredItemIndices !== null) {
+      const sliceEnd = Math.min(end, filteredItemIndices.length);
+      for (let i = start; i < sliceEnd; i++) {
+        const realIdx = filteredItemIndices[i];
+        const item = formItems[realIdx];
+        if (item) out.push({ item, realIdx });
+      }
+    } else {
+      const sliceEnd = Math.min(end, formItems.length);
+      for (let i = start; i < sliceEnd; i++) {
+        out.push({ item: formItems[i], realIdx: i });
+      }
+    }
+    return out;
+  }, [formItems, filteredItemIndices, safeFormItemPage]);
 
   if (!isOpen) return null;
 
@@ -1949,6 +2663,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                                 ''
                             };
                           }
+                          delete liveHeaderRef.current.issueCode;
                           setIsCodeManuallyEdited(false);
                           setIssueCode(generateNextOutboundVoucherCode(latest, normDate, activeWh));
                         }}
@@ -1959,12 +2674,19 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                         <span>Số kế tiếp</span>
                       </button>
                     </div>
-                    <input
+                    <SmoothInput
                       type="text"
+                      delayMs={120}
+                      flushOnBlur
+                      flushOnEnter
                       value={issueCode}
-                      onChange={(e) => {
+                      onLiveChange={(val) => {
+                        liveHeaderRef.current.issueCode = val;
+                      }}
+                      onValueChange={(val) => {
+                        delete liveHeaderRef.current.issueCode;
                         setIsCodeManuallyEdited(true);
-                        setIssueCode(e.target.value);
+                        setIssueCode(val);
                       }}
                       placeholder={`PX-${deriveWarehouseAbbrev(warehouses.find((w) => w.id === selectedWarehouseId) || warehouses[0])}-${(issueDate || '').slice(0, 4) || new Date().getFullYear()}-0001`}
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono font-bold text-rose-700 outline-none focus:border-blue-500"
@@ -1979,7 +2701,10 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                     <input
                       type="date"
                       value={issueDate}
-                      onChange={(e) => setIssueDate(e.target.value)}
+                      onChange={(e) => {
+                        delete liveHeaderRef.current.issueCode;
+                        setIssueDate(e.target.value);
+                      }}
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
                       required
                     />
@@ -1989,10 +2714,19 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                     <label className="block font-semibold text-slate-700 uppercase mb-1">
                       Bộ phận
                     </label>
-                    <input
+                    <SmoothInput
                       type="text"
+                      delayMs={120}
+                      flushOnBlur
+                      flushOnEnter
                       value={formDepartmentName}
-                      onChange={(e) => setFormDepartmentName(e.target.value)}
+                      onLiveChange={(val) => {
+                        liveHeaderRef.current.formDepartmentName = val;
+                      }}
+                      onValueChange={(val) => {
+                        delete liveHeaderRef.current.formDepartmentName;
+                        setFormDepartmentName(val);
+                      }}
                       placeholder="Để trống sẽ in BỘ PHẬN:"
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-semibold outline-none focus:border-blue-500"
                     />
@@ -2004,7 +2738,10 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                     </label>
                     <select
                       value={selectedWarehouseId}
-                      onChange={(e) => setSelectedWarehouseId(e.target.value)}
+                      onChange={(e) => {
+                        delete liveHeaderRef.current.issueCode;
+                        setSelectedWarehouseId(e.target.value);
+                      }}
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
                     >
                       {authorizedWarehouses.map((w) => (
@@ -2021,10 +2758,19 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                     <label className="block font-semibold text-slate-700 uppercase mb-1">
                       Người nhận {!editingReceipt && '(*)'}
                     </label>
-                    <input
+                    <SmoothInput
                       type="text"
+                      delayMs={120}
+                      flushOnBlur
+                      flushOnEnter
                       value={recipientName}
-                      onChange={(e) => setRecipientName(e.target.value)}
+                      onLiveChange={(val) => {
+                        liveHeaderRef.current.recipientName = val;
+                      }}
+                      onValueChange={(val) => {
+                        delete liveHeaderRef.current.recipientName;
+                        setRecipientName(val);
+                      }}
                       placeholder="Ví dụ: Nguyễn Văn Long"
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-semibold outline-none focus:border-blue-500"
                       required={!editingReceipt}
@@ -2035,10 +2781,19 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                     <label className="block font-semibold text-slate-700 uppercase mb-1">
                       Đơn vị/Tổ/Nhóm {!editingReceipt && '(*)'}
                     </label>
-                    <input
+                    <SmoothInput
                       type="text"
+                      delayMs={120}
+                      flushOnBlur
+                      flushOnEnter
                       value={recipientDepartment}
-                      onChange={(e) => setRecipientDepartment(e.target.value)}
+                      onLiveChange={(val) => {
+                        liveHeaderRef.current.recipientDepartment = val;
+                      }}
+                      onValueChange={(val) => {
+                        delete liveHeaderRef.current.recipientDepartment;
+                        setRecipientDepartment(val);
+                      }}
                       placeholder="Ví dụ: Tổ thi công"
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
                       required={!editingReceipt}
@@ -2049,10 +2804,19 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                     <label className="block font-semibold text-slate-700 uppercase mb-1">
                       Số PYC/PĐX
                     </label>
-                    <input
+                    <SmoothInput
                       type="text"
+                      delayMs={120}
+                      flushOnBlur
+                      flushOnEnter
                       value={formRequestNo}
-                      onChange={(e) => setFormRequestNo(e.target.value)}
+                      onLiveChange={(val) => {
+                        liveHeaderRef.current.formRequestNo = val;
+                      }}
+                      onValueChange={(val) => {
+                        delete liveHeaderRef.current.formRequestNo;
+                        setFormRequestNo(val);
+                      }}
                       placeholder="Ví dụ: PYC25-0001"
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono outline-none focus:border-blue-500"
                     />
@@ -2064,10 +2828,19 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                     <label className="block font-semibold text-slate-700 uppercase mb-1">
                       Lý do xuất kho
                     </label>
-                    <input
+                    <SmoothInput
                       type="text"
+                      delayMs={120}
+                      flushOnBlur
+                      flushOnEnter
                       value={formNotes}
-                      onChange={(e) => setFormNotes(e.target.value)}
+                      onLiveChange={(val) => {
+                        liveHeaderRef.current.formNotes = val;
+                      }}
+                      onValueChange={(val) => {
+                        delete liveHeaderRef.current.formNotes;
+                        setFormNotes(val);
+                      }}
                       placeholder="Ví dụ: Phục vụ công tác thi công UG piping"
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
                     />
@@ -2077,11 +2850,20 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                     <label className="block font-semibold text-slate-700 uppercase mb-1">
                       Hạng mục
                     </label>
-                    <input
+                    <SmoothInput
                       type="text"
+                      delayMs={120}
+                      flushOnBlur
+                      flushOnEnter
                       list="outbound-form-category-list"
                       value={formCategory}
-                      onChange={(e) => setFormCategory(e.target.value)}
+                      onLiveChange={(val) => {
+                        liveHeaderRef.current.formCategory = val;
+                      }}
+                      onValueChange={(val) => {
+                        delete liveHeaderRef.current.formCategory;
+                        setFormCategory(val);
+                      }}
                       placeholder="Ví dụ: Piping, Kết cấu thép, Điện..."
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
                     />
@@ -2156,7 +2938,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                         </button>
                       )}
                     </div>
-                    {formItems.some((it) => !it.materialCode.trim() && it.materialName.trim().length > 0) && (
+                    {blankCodeNamedCount > 0 && (
                       <button
                         type="button"
                         onClick={() => generateCodesForBlankRows()}
@@ -2165,7 +2947,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                       >
                         <Hash className="w-3.5 h-3.5" />
                         <span>
-                          {`Tạo Mã (${formItems.filter((it) => !it.materialCode.trim() && it.materialName.trim().length > 0).length})`}
+                          {`Tạo Mã (${blankCodeNamedCount.toLocaleString('vi-VN')})`}
                         </span>
                       </button>
                     )}
@@ -2250,9 +3032,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                       ) : (
                         <div className="divide-y divide-slate-100">
                           {quickStockSuggestions.map((st) => {
-                            const isAdded = formItems.some(
-                              (it) => getStockItemMatchKey(it) === getStockItemMatchKey(st)
-                            );
+                            const isAdded = quickStockAddedKeySet.has(getStockItemMatchKey(st));
                             return (
                               <div
                                 key={st.id}
@@ -2418,267 +3198,23 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                           </tr>
                         ) : (
                           visibleFormItems.map(({ item, realIdx }) => (
-                            <tr key={item.id || realIdx} className="hover:bg-slate-50/70">
-                              <td className="p-2 text-center text-slate-500 font-mono">
-                                {realIdx + 1}
-                              </td>
-                              <td className="p-2">
-                                <div className="flex items-center gap-1">
-                                  <input
-                                    type="text"
-                                    value={item.materialCode}
-                                    onChange={(e) =>
-                                      updateItemRow(realIdx, 'materialCode', e.target.value)
-                                    }
-                                    onPaste={(e) => handleItemCellPaste(e, realIdx, 'materialCode')}
-                                    placeholder="Tự tạo theo Kho-Hạng mục"
-                                    className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-mono outline-none text-xs"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => handleAutoGenerateRowMaterialCode(realIdx)}
-                                    className="p-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded transition shrink-0"
-                                    title="Tạo mã vật tư theo quy tắc: Mã kho - Hạng mục - STT (4 chữ số)"
-                                  >
-                                    <Hash className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </td>
-                              <td className="p-2">
-                                <input
-                                  type="text"
-                                  value={item.materialName}
-                                  onChange={(e) =>
-                                    updateItemRow(realIdx, 'materialName', e.target.value)
-                                  }
-                                  onPaste={(e) => handleItemCellPaste(e, realIdx, 'materialName')}
-                                  placeholder='20"x12m PIPE, API 5L B...'
-                                  className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-medium outline-none text-xs"
-                                />
-                                {item.packingListNo && item.packingListNo !== 'N/A' && (
-                                  <span className="text-[10px] text-slate-400 font-mono block mt-0.5 truncate">
-                                    PL: {item.packingListNo}
-                                    {item.shipment && item.shipment !== 'N/A' ? ` • Sh: ${item.shipment}` : ''}
-                                  </span>
-                                )}
-                              </td>
-                              <td className="p-2">
-                                {(() => {
-                                  const pkgCountInfo = countAvailablePackagesForRow(
-                                    stockPackageIndex,
-                                    item.materialCode,
-                                    item.materialName,
-                                    selectedWarehouseId
-                                  );
-                                  const isThisRowOpen = activePkgDropdown?.rowIdx === realIdx;
-                                  const pkgPlaceholder =
-                                    pkgCountInfo.count > 1
-                                      ? `Chọn kiện (${pkgCountInfo.count} tồn)...`
-                                      : pkgCountInfo.count === 1
-                                        ? '1 kiện còn tồn...'
-                                        : 'PKG-01/15...';
-                                  return (
-                                    <div className="relative flex items-center">
-                                      <input
-                                        type="text"
-                                        value={
-                                          item.packageNo && item.packageNo !== 'N/A'
-                                            ? item.packageNo
-                                            : ''
-                                        }
-                                        onFocus={(e) =>
-                                          openPackageDropdown(realIdx, e.currentTarget, false)
-                                        }
-                                        onClick={(e) =>
-                                          openPackageDropdown(realIdx, e.currentTarget, false)
-                                        }
-                                        onChange={(e) => {
-                                          updateItemRow(realIdx, 'packageNo', e.target.value);
-                                          openPackageDropdown(realIdx, e.currentTarget, true);
-                                        }}
-                                        onKeyDown={(e) => {
-                                          if (!isThisRowOpen) {
-                                            if (e.key === 'ArrowDown') {
-                                              e.preventDefault();
-                                              openPackageDropdown(realIdx, e.currentTarget, false);
-                                            }
-                                            return;
-                                          }
-                                          if (e.key === 'ArrowDown') {
-                                            e.preventDefault();
-                                            if (activePkgSuggestions.length > 0) {
-                                              setHighlightedPkgIdx(
-                                                (prev) => (prev + 1) % activePkgSuggestions.length
-                                              );
-                                            }
-                                          } else if (e.key === 'ArrowUp') {
-                                            e.preventDefault();
-                                            if (activePkgSuggestions.length > 0) {
-                                              setHighlightedPkgIdx(
-                                                (prev) =>
-                                                  (prev - 1 + activePkgSuggestions.length) %
-                                                  activePkgSuggestions.length
-                                              );
-                                            }
-                                          } else if (
-                                            e.key === 'Enter' &&
-                                            activePkgSuggestions.length > 0
-                                          ) {
-                                            e.preventDefault();
-                                            const chosen =
-                                              activePkgSuggestions[highlightedPkgIdx] ||
-                                              activePkgSuggestions[0];
-                                            if (chosen) {
-                                              handleSelectSuggestedPackage(realIdx, chosen);
-                                            }
-                                          } else if (e.key === 'Escape') {
-                                            e.preventDefault();
-                                            e.stopPropagation();
-                                            closePackageDropdown();
-                                          } else if (e.key === 'Tab') {
-                                            closePackageDropdown();
-                                          }
-                                        }}
-                                        onPaste={(e) => handleItemCellPaste(e, realIdx, 'packageNo')}
-                                        placeholder={pkgPlaceholder}
-                                        autoComplete="off"
-                                        className={`w-full pl-2 py-1 bg-white border rounded font-mono outline-none text-xs transition ${
-                                          pkgCountInfo.count > 0 ? 'pr-12' : 'pr-2'
-                                        } ${
-                                          isThisRowOpen
-                                            ? 'border-blue-500 ring-2 ring-blue-500/20'
-                                            : pkgCountInfo.count > 1 &&
-                                                (!item.packageNo || item.packageNo === 'N/A')
-                                              ? 'border-emerald-400 bg-emerald-50/30 focus:border-blue-500'
-                                              : 'border-slate-200 focus:border-blue-500'
-                                        }`}
-                                      />
-                                      {pkgCountInfo.count > 0 && (
-                                        <button
-                                          type="button"
-                                          tabIndex={-1}
-                                          onMouseDown={(e) => e.preventDefault()}
-                                          onClick={(e) => {
-                                            const inputEl = e.currentTarget
-                                              .previousElementSibling as HTMLInputElement | null;
-                                            if (isThisRowOpen) {
-                                              closePackageDropdown();
-                                            } else {
-                                              inputEl?.focus();
-                                              openPackageDropdown(realIdx, inputEl, false);
-                                            }
-                                          }}
-                                          title={`Có ${pkgCountInfo.count} kiện còn tồn kho cho vật tư này — Bấm để chọn kiện`}
-                                          className={`absolute right-1 top-1/2 -translate-y-1/2 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold transition cursor-pointer ${
-                                            pkgCountInfo.inSelectedWarehouse
-                                              ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200'
-                                              : 'bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200'
-                                          }`}
-                                        >
-                                          <span>{pkgCountInfo.count}</span>
-                                          <ChevronDown
-                                            className={`w-3 h-3 transition-transform ${
-                                              isThisRowOpen ? 'rotate-180' : ''
-                                            }`}
-                                          />
-                                        </button>
-                                      )}
-                                    </div>
-                                  );
-                                })()}
-                              </td>
-                              <td className="p-2">
-                                <input
-                                  type="text"
-                                  value={item.batchCode ?? ''}
-                                  onChange={(e) =>
-                                    updateItemRow(realIdx, 'batchCode', e.target.value)
-                                  }
-                                  onPaste={(e) => handleItemCellPaste(e, realIdx, 'batchCode')}
-                                  placeholder="76C-061.35"
-                                  className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-mono outline-none text-xs"
-                                />
-                              </td>
-                              <td className="p-2">
-                                <input
-                                  type="text"
-                                  value={item.drawingNo && item.drawingNo !== 'N/A' ? item.drawingNo : ''}
-                                  onChange={(e) =>
-                                    updateItemRow(realIdx, 'drawingNo', e.target.value)
-                                  }
-                                  onPaste={(e) => handleItemCellPaste(e, realIdx, 'drawingNo')}
-                                  placeholder="DWG-..."
-                                  className="w-full px-2 py-1 bg-white border border-slate-200 rounded font-mono outline-none text-xs focus:border-blue-500"
-                                />
-                              </td>
-                              <td className="p-2 text-right">
-                                <input
-                                  type="number"
-                                  min="0"
-                                  step="any"
-                                  value={item.quantity === 0 ? '' : item.quantity}
-                                  placeholder="0"
-                                  onChange={(e) =>
-                                    updateItemRow(
-                                      realIdx,
-                                      'quantity',
-                                      e.target.value === '' ? 0 : roundQty(e.target.value)
-                                    )
-                                  }
-                                  onPaste={(e) => handleItemCellPaste(e, realIdx, 'quantity')}
-                                  className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-right font-bold outline-none text-xs tabular-nums"
-                                />
-                              </td>
-                              <td className="p-2 text-center">
-                                <input
-                                  type="text"
-                                  value={item.unit}
-                                  onChange={(e) => updateItemRow(realIdx, 'unit', e.target.value)}
-                                  onPaste={(e) => handleItemCellPaste(e, realIdx, 'unit')}
-                                  placeholder="Ống"
-                                  className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-center outline-none text-xs"
-                                />
-                              </td>
-                              <td className="p-2 text-right">
-                                <input
-                                  type="number"
-                                  min="0"
-                                  step="any"
-                                  value={item.weightKg === 0 ? '' : item.weightKg}
-                                  placeholder="0"
-                                  onChange={(e) =>
-                                    updateItemRow(
-                                      realIdx,
-                                      'weightKg',
-                                      e.target.value === '' ? 0 : Number(e.target.value)
-                                    )
-                                  }
-                                  onPaste={(e) => handleItemCellPaste(e, realIdx, 'weightKg')}
-                                  className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-right font-mono font-medium outline-none text-xs tabular-nums"
-                                />
-                              </td>
-                              <td className="p-2">
-                                <input
-                                  type="text"
-                                  value={item.note ?? item.purpose ?? ''}
-                                  onChange={(e) => updateItemRow(realIdx, 'note', e.target.value)}
-                                  onPaste={(e) => handleItemCellPaste(e, realIdx, 'note')}
-                                  placeholder="Ghi chú..."
-                                  className="w-full px-2 py-1 bg-white border border-slate-200 rounded outline-none text-xs"
-                                />
-                              </td>
-                              <td className="p-2 text-center sticky right-0 bg-white/95 backdrop-blur-[2px] z-10 shadow-[-2px_0_4px_rgba(0,0,0,0.06)] border-l border-slate-100">
-                                <button
-                                  type="button"
-                                  onClick={() => removeItemRow(realIdx)}
-                                  className="p-1.5 text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 hover:border-rose-300 rounded-lg transition inline-flex items-center justify-center shadow-xs"
-                                  title={`Xóa dòng vật tư ${realIdx + 1}`}
-                                  aria-label={`Xóa dòng vật tư ${realIdx + 1}`}
-                                >
-                                  <Trash2 className="w-4 h-4 text-rose-600" />
-                                </button>
-                              </td>
-                            </tr>
+                            <OutboundItemRow
+                              key={item.id || realIdx}
+                              item={item}
+                              realIdx={realIdx}
+                              selectedWarehouseId={selectedWarehouseId}
+                              stockPackageIndex={stockPackageIndex}
+                              isPkgDropdownOpen={activePkgDropdown?.rowIdx === realIdx}
+                              onUpdateField={updateItemRow}
+                              onLiveEdit={handleLiveRowEdit}
+                              onMaterialNameBlur={handleMaterialNameBlur}
+                              onAutoCode={handleAutoGenerateRowMaterialCode}
+                              onOpenPkgDropdown={openPackageDropdown}
+                              onPkgKeyDown={handlePkgKeyDown}
+                              onTogglePkgDropdown={handleTogglePkgDropdown}
+                              onPasteCell={handleItemCellPaste}
+                              onRemove={removeItemRow}
+                            />
                           ))
                         )}
                       </tbody>
@@ -2688,7 +3224,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                   {totalFormItemPages > 1 && (
                     <PaginationBar
                       currentPage={safeFormItemPage}
-                      totalItems={indexedFormItems.length}
+                      totalItems={totalFilteredFormItems}
                       pageSize={FORM_ITEM_PAGE_SIZE}
                       onPageChange={setFormItemPage}
                       itemLabel="dòng vật tư"

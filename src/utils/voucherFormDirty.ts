@@ -119,6 +119,101 @@ export function computeOutboundFormSnapshot(input: OutboundFormSnapshotInput): s
   });
 }
 
+export type InboundHeaderSnapshotInput = Omit<InboundFormSnapshotInput, 'formItems'>;
+export type OutboundHeaderSnapshotInput = Omit<OutboundFormSnapshotInput, 'formItems'>;
+
+export function computeInboundHeaderSnapshot(input: InboundHeaderSnapshotInput): string {
+  return JSON.stringify([
+    normStr(input.receiptCode),
+    normStr(input.receiptDate),
+    normStr(input.selectedWarehouseId),
+    normStr(input.formDepartmentName),
+    normStr(input.formDeliverer),
+    normStr(input.formContractNo),
+    normStr(input.formRequestNo),
+    normStr(input.formNotes),
+    normStr(input.formCategory),
+    input.formInboundType,
+    normStr(input.formAttachedDocs),
+    normStr(input.formSupplier),
+    normStr(input.formManufacturer),
+    normStr(input.formShipment),
+    normStr(input.formPackingListNo),
+    normStr(input.formDriverVehicle),
+    normStr(input.formStorageLocation)
+  ]);
+}
+
+export function computeOutboundHeaderSnapshot(input: OutboundHeaderSnapshotInput): string {
+  return JSON.stringify([
+    normStr(input.issueCode),
+    normStr(input.issueDate),
+    normStr(input.selectedWarehouseId),
+    normStr(input.formDepartmentName),
+    normStr(input.recipientName),
+    normStr(input.recipientDepartment),
+    normStr(input.formRequestNo),
+    normStr(input.formNotes),
+    normStr(input.formCategory),
+    input.formOutboundType
+  ]);
+}
+
+export function areInboundItemsEqual(
+  a: InboundItemDetail | undefined,
+  b: InboundItemDetail | undefined
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    normStr(a.materialCode) === normStr(b.materialCode) &&
+    normStr(a.materialName) === normStr(b.materialName) &&
+    normStr(a.unit) === normStr(b.unit) &&
+    normStr(a.batchCode) === normStr(b.batchCode) &&
+    normStr(a.packingListNo) === normStr(b.packingListNo) &&
+    normStr(a.shipment) === normStr(b.shipment) &&
+    normStr(a.packageNo) === normStr(b.packageNo) &&
+    normStr(a.packageName) === normStr(b.packageName) &&
+    normStr(a.category) === normStr(b.category) &&
+    normStr(a.drawingNo) === normStr(b.drawingNo) &&
+    normStr(a.manufacturer) === normStr(b.manufacturer) &&
+    normStr(a.supplier) === normStr(b.supplier) &&
+    normNum(a.weightKg) === normNum(b.weightKg) &&
+    normNum(a.quantity) === normNum(b.quantity) &&
+    normNum(a.unitPrice) === normNum(b.unitPrice) &&
+    normNum(a.totalPrice) === normNum(b.totalPrice) &&
+    normStr(a.storageLocation) === normStr(b.storageLocation) &&
+    normStr(a.conditionNote) === normStr(b.conditionNote) &&
+    normStr(a.note) === normStr(b.note)
+  );
+}
+
+export function areOutboundItemsEqual(
+  a: OutboundItemDetail | undefined,
+  b: OutboundItemDetail | undefined
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    normStr(a.materialCode) === normStr(b.materialCode) &&
+    normStr(a.materialName) === normStr(b.materialName) &&
+    normStr(a.unit) === normStr(b.unit) &&
+    normStr(a.batchCode) === normStr(b.batchCode) &&
+    normStr(a.packingListNo) === normStr(b.packingListNo) &&
+    normStr(a.shipment) === normStr(b.shipment) &&
+    normStr(a.packageNo) === normStr(b.packageNo) &&
+    normStr(a.packageName) === normStr(b.packageName) &&
+    normStr(a.category) === normStr(b.category) &&
+    normStr(a.drawingNo) === normStr(b.drawingNo) &&
+    normStr(a.manufacturer) === normStr(b.manufacturer) &&
+    normStr(a.supplier) === normStr(b.supplier) &&
+    normNum(a.quantity) === normNum(b.quantity) &&
+    normNum(a.weightKg) === normNum(b.weightKg) &&
+    normStr(a.purpose) === normStr(b.purpose) &&
+    normStr(a.note) === normStr(b.note)
+  );
+}
+
 export function hasFormSnapshotChanged(
   initialSnapshot: string | null | undefined,
   currentSnapshot: string
