@@ -277,6 +277,8 @@ export interface InventoryStockRecord {
   transferOutboundWeightKg: number;
   
   lastUpdated: string;
+  allDrawingNos?: string[]; // Toàn bộ số bản vẽ khác nhau từng nhập/gộp vào bản ghi tồn kho
+  extraSearchChunks?: string[]; // Các chuỗi tham chiếu dùng chung chứa toàn bộ thông tin liên quan khi nhập kho
 }
 
 export interface StockFilterParams {

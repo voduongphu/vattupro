@@ -37,6 +37,10 @@ import {
   getAuthorizedWarehouses,
   isWarehouseAuthorized
 } from '../../utils/additiveMerge';
+import {
+  getDisplayDrawingText,
+  matchesInventoryStockSearch
+} from '../../utils/inventoryStockSearch';
 import { generateSequentialMaterialCode } from '../../utils/materialCodeGenerator';
 import { looksLikePycCode } from '../../utils/outboundVoucherRepair';
 import {
@@ -2362,16 +2366,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       }
       if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) return false;
       if (searchTerms) {
-        return (
-          matchesSearchField(st.materialName, searchTerms) ||
-          matchesSearchField(st.materialCode, searchTerms) ||
-          matchesSearchField(st.packingListNo, searchTerms) ||
-          matchesSearchField(st.shipment, searchTerms) ||
-          matchesSearchField(st.packageNo, searchTerms) ||
-          matchesSearchField(st.drawingNo, searchTerms) ||
-          matchesSearchField(st.storageLocation, searchTerms) ||
-          matchesSearchField(st.warehouseName, searchTerms)
-        );
+        return matchesInventoryStockSearch(st, searchTerms);
       }
       return true;
     });
@@ -2395,15 +2390,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       }
       if (selectedWarehouseId && st.warehouseId !== selectedWarehouseId) continue;
       if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) continue;
-      const matched =
-        !searchTerms ||
-        matchesSearchField(st.materialCode, searchTerms) ||
-        matchesSearchField(st.materialName, searchTerms) ||
-        matchesSearchField(st.packageNo, searchTerms) ||
-        matchesSearchField(st.packingListNo, searchTerms) ||
-        matchesSearchField(st.shipment, searchTerms) ||
-        matchesSearchField(st.drawingNo, searchTerms) ||
-        matchesSearchField(st.storageLocation, searchTerms);
+      const matched = !searchTerms || matchesInventoryStockSearch(st, searchTerms);
       if (matched) {
         out.push(st);
         if (out.length >= 10) break;
@@ -2977,7 +2964,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                           setIsQuickStockOpen(true);
                         }}
                         onPaste={handleQuickStockPaste}
-                        placeholder="Tìm nhanh vật tư từ Tồn kho (gõ Mã VT, Tên VT, Vị trí lưu kho/bãi, Mã lô / Số kiện, Packing List...)"
+                        placeholder="Tìm nhanh vật tư từ Tồn kho (mã/tên VT, bản vẽ, số phiếu nhập, hợp đồng, mã lô/số kiện, PL, shipment, ghi chú...)"
                         className="w-full pl-9 pr-9 py-2 bg-white border border-blue-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-blue-500 outline-none shadow-xs"
                       />
                       <Search className="w-4 h-4 text-blue-600 absolute left-3 top-2.5 pointer-events-none" />
@@ -3089,14 +3076,18 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                                     <span>
                                       <span>ĐVT:</span> <span data-user-content="true">{st.unit}</span>
                                     </span>
-                                    {st.drawingNo && st.drawingNo !== 'N/A' && (
-                                      <>
-                                        <span>•</span>
-                                        <span className="font-mono text-[10px]">
-                                          <span>Bản vẽ:</span> <span data-user-content="true">{st.drawingNo}</span>
-                                        </span>
-                                      </>
-                                    )}
+                                    {(() => {
+                                      const dwgText = getDisplayDrawingText(st);
+                                      if (!dwgText) return null;
+                                      return (
+                                        <>
+                                          <span>•</span>
+                                          <span className="font-mono text-[10px] text-indigo-700 font-medium">
+                                            <span>Bản vẽ:</span> <span data-user-content="true">{dwgText}</span>
+                                          </span>
+                                        </>
+                                      );
+                                    })()}
                                   </div>
                                 </div>
                                 <div className="text-right shrink-0">
@@ -3494,7 +3485,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                   Chọn Hàng Hóa Từ Tồn Kho Khả Dụng
                 </h4>
                 <p className="text-xs text-slate-500 line-clamp-1">
-                  Tích chọn nhanh nhiều vật tư cần xuất kho — Tìm theo Mã vật tư, Tên vật tư, Mã lô / Số kiện, Packing List
+                  Tích chọn nhanh nhiều vật tư cần xuất kho — Tìm theo mọi thông tin nhập kho (Mã/Tên VT, Bản vẽ, Số phiếu nhập, Hợp đồng, Số kiện, PL, Shipment, NSX, NCC, Ghi chú...)
                 </p>
               </div>
               <ModalCloseButton onClick={() => setIsPickStockOpen(false)} />
@@ -3510,7 +3501,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                     setStockSearch(val);
                     setStockPage(1);
                   }}
-                  placeholder="Gõ tìm nhanh Mã vật tư, Tên vật tư, Vị trí lưu kho/bãi, Mã lô / Số kiện, Packing List..."
+                  placeholder="Gõ tìm nhanh mọi thông tin nhập kho (mã/tên VT, bản vẽ, số phiếu nhập, hợp đồng, vị trí, mã lô/số kiện, PL, shipment, ghi chú...)"
                   className="w-full pl-9 pr-4 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-xs focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none"
                 />
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3 sm:top-2.5" />
@@ -3606,9 +3597,18 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
                                   <span className="font-semibold text-slate-900 block leading-snug" data-user-content="true">
                                     {st.materialName}
                                   </span>
-                                  <span className="text-[11px] text-slate-500">
+                                  <span className="text-[11px] text-slate-500 block">
                                     <span>ĐVT:</span> <span data-user-content="true">{st.unit}</span>
                                   </span>
+                                  {(() => {
+                                    const dwgText = getDisplayDrawingText(st);
+                                    if (!dwgText) return null;
+                                    return (
+                                      <span className="text-[11px] text-indigo-700 font-mono block mt-0.5 break-words">
+                                        <span>Bản vẽ:</span> <span data-user-content="true">{dwgText}</span>
+                                      </span>
+                                    );
+                                  })()}
                                 </td>
                                 <td className="p-3 font-mono font-semibold text-slate-800 break-words" data-user-content="true">
                                   {st.packageNo}

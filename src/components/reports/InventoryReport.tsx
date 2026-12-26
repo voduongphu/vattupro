@@ -11,6 +11,7 @@ import { InventoryIntegrityModal } from './InventoryIntegrityModal';
 import { MaterialVouchersModal } from './MaterialVouchersModal';
 import { analyzeInventoryIntegrity } from '../../utils/inventoryIntegrity';
 import { buildInventoryReportTargetKey } from '../../utils/inventoryReportDrilldown';
+import { getDisplayDrawingText } from '../../utils/inventoryStockSearch';
 import { 
   BarChart3, 
   Download, 
@@ -364,7 +365,7 @@ export const InventoryReport: React.FC = () => {
             data-quick-search="primary"
             value={searchQuery}
             onValueChange={setSearchQuery}
-            placeholder="Tìm kiếm tổng hợp (mã vật tư, Package No., vị trí lưu kho/bãi, hạng mục, bản vẽ, packing list, shipment...)"
+            placeholder="Tìm kiếm tổng hợp mọi thông tin nhập kho (mã/tên VT, bản vẽ, số phiếu nhập, hợp đồng, Package No., vị trí, hạng mục, PL, shipment, NSX, NCC, mã lô, ghi chú...)"
             className="w-full pl-9 pr-16 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-xs focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none min-h-[42px] sm:min-h-0"
           />
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3.5 sm:top-2.5" />
@@ -691,6 +692,15 @@ export const InventoryReport: React.FC = () => {
                     </td>
                     <td className="p-3">
                       <span className="font-semibold text-slate-900 block text-xs" data-user-content="true">{r.materialName}</span>
+                      {(() => {
+                        const dwgText = getDisplayDrawingText(r);
+                        if (!dwgText) return null;
+                        return (
+                          <span className="block mt-0.5 text-[10px] font-mono text-indigo-700 break-words">
+                            <span>BV:</span> <span data-user-content="true">{dwgText}</span>
+                          </span>
+                        );
+                      })()}
                     </td>
                     <td className="p-3">
                       {r.storageLocation ? (

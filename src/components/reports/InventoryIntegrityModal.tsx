@@ -20,7 +20,8 @@ import { SyncService } from '../../services/syncService';
 import { exportToExcel } from '../../services/excelService';
 import { useAuth } from '../../context/AuthContext';
 import { ModalCloseButton, ModalGuard } from '../../context/ModalContext';
-import { buildNormalizedSearchTerms, matchesSearchField, roundQty } from '../../utils/additiveMerge';
+import { buildNormalizedSearchTerms, roundQty } from '../../utils/additiveMerge';
+import { matchesInventoryStockSearch } from '../../utils/inventoryStockSearch';
 import {
   analyzeInventoryIntegrity,
   buildReconciliationVouchers,
@@ -317,17 +318,7 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
 
     const searchTerms = buildNormalizedSearchTerms(searchQuery);
     if (!searchTerms) return source;
-    return source.filter(({ record }) => {
-      return (
-        matchesSearchField(record.materialCode, searchTerms) ||
-        matchesSearchField(record.materialName, searchTerms) ||
-        matchesSearchField(record.warehouseName, searchTerms) ||
-        matchesSearchField(record.packingListNo, searchTerms) ||
-        matchesSearchField(record.packageNo, searchTerms) ||
-        matchesSearchField(record.shipment, searchTerms) ||
-        matchesSearchField(record.drawingNo, searchTerms)
-      );
-    });
+    return source.filter(({ record }) => matchesInventoryStockSearch(record, searchTerms));
   }, [activeTab, integrityReport, perWarehouseRecords, issueMap, searchQuery]);
 
   useEffect(() => {
