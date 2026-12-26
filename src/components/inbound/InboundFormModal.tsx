@@ -54,7 +54,8 @@ import {
   Hash,
   ChevronDown,
   X,
-  ClipboardPaste
+  ClipboardPaste,
+  Save
 } from 'lucide-react';
 
 const FORM_ITEM_PAGE_SIZE = 100;
@@ -2621,9 +2622,9 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
           <form
             ref={voucherFormRef}
             onSubmit={handleSaveCreate}
-            className="overflow-y-auto overscroll-contain flex-1 min-h-0"
+            className="flex flex-col flex-1 min-h-0 overflow-hidden"
           >
-            <div className="p-4 sm:p-6 space-y-4">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-4">
               {formError && (
                 <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-700 text-xs flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
@@ -3427,30 +3428,32 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
                 )}
               </div>
 
-              <div className="pt-3 flex gap-2">
-                <button
-                  ref={voucherSubmitBtnRef}
-                  type="submit"
-                  className={`flex-1 py-2.5 text-white font-semibold text-sm rounded-xl transition shadow-md flex items-center justify-center gap-2 ${
-                    editingReceipt
-                      ? 'bg-amber-600 hover:bg-amber-700 shadow-amber-600/20'
-                      : 'bg-blue-600 hover:bg-blue-700 shadow-blue-500/20'
-                  }`}
-                >
-                  <span>
-                    {editingReceipt
-                      ? 'Lưu Cập Nhật Phiếu Nhập Kho'
-                      : 'Lưu Phiếu Nhập Kho'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleRequestCloseFormModal}
-                  className="py-2.5 px-5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold rounded-xl transition"
-                >
-                  Hủy
-                </button>
-              </div>
+            </div>
+
+            <div className="px-4 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleRequestCloseFormModal}
+                className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold transition"
+              >
+                Hủy
+              </button>
+              <button
+                ref={voucherSubmitBtnRef}
+                type="submit"
+                className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-white text-xs font-bold shadow-sm transition ${
+                  editingReceipt
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-blue-600 hover:bg-blue-700'
+                }`}
+              >
+                <Save className="w-4 h-4" />
+                <span>
+                  {editingReceipt
+                    ? 'Lưu Cập Nhật Phiếu Nhập Kho'
+                    : 'Lưu Phiếu Nhập Kho'}
+                </span>
+              </button>
             </div>
           </form>
         </div>
