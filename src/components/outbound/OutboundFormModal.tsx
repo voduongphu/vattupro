@@ -11,6 +11,7 @@ import {
 import { StorageService } from '../../services/storage';
 import { PaginationBar } from '../common/PaginationBar';
 import { SmoothInput } from '../common/SmoothInput';
+import { OutboundStockPickerModal } from './OutboundStockPickerModal';
 import { ModalGuard, ModalCloseButton, useModal } from '../../context/ModalContext';
 import {
   computeOutboundHeaderSnapshot,
@@ -524,12 +525,8 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
   const [formItemPage, setFormItemPage] = useState(1);
   const [formError, setFormError] = useState('');
 
-  // Hộp thoại chọn từ tồn kho (lazy-loaded & phân trang)
+  // Hộp thoại chọn từ tồn kho (lazy-loaded, cô lập state tìm kiếm & phân trang trong OutboundStockPickerModal)
   const [isPickStockOpen, setIsPickStockOpen] = useState(false);
-  const [stockSearch, setStockSearch] = useState('');
-  const [stockPickerWarehouseFilter, setStockPickerWarehouseFilter] = useState<string>('all');
-  const [stockPage, setStockPage] = useState(1);
-  const [stockPageSize, setStockPageSize] = useState(50);
 
   // Thanh tìm kiếm nhanh từ tồn kho trực tiếp trong Form lập phiếu
   const [quickStockQuery, setQuickStockQuery] = useState('');
@@ -1162,9 +1159,6 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       allowedWarehouseIds
     );
     setStockRecords(baseStock);
-    setStockPickerWarehouseFilter(selectedWarehouseId || 'all');
-    setStockSearch('');
-    setStockPage(1);
     setIsPickStockOpen(true);
   };
 
@@ -1329,8 +1323,9 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     }
 
     const prev = formItemsRef.current;
-    if (!selectedWarehouseId || prev.length === 0) {
-      if (st.warehouseId && st.warehouseId !== selectedWarehouseId) {
+    const curWhId = selectedWarehouseIdRef.current;
+    if (!curWhId || prev.length === 0) {
+      if (st.warehouseId && st.warehouseId !== curWhId) {
         setSelectedWarehouseId(st.warehouseId);
       }
     }
@@ -1379,7 +1374,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       return;
     }
 
-    if (!selectedWarehouseId && st.warehouseId) {
+    if (!selectedWarehouseIdRef.current && st.warehouseId) {
       setSelectedWarehouseId(st.warehouseId);
     }
 
@@ -2356,26 +2351,11 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     onClose();
   };
 
-  // Tồn kho lọc cho modal chọn vật tư xuất
-  const availableStockForPicker = useMemo(() => {
-    if (!isPickStockOpen) return [];
-    const searchTerms = buildNormalizedSearchTerms(stockSearch);
-    return stockRecords.filter((st) => {
-      if (stockPickerWarehouseFilter !== 'all' && st.warehouseId !== stockPickerWarehouseFilter) {
-        return false;
-      }
-      if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) return false;
-      if (searchTerms) {
-        return matchesInventoryStockSearch(st, searchTerms);
-      }
-      return true;
-    });
-  }, [isPickStockOpen, stockRecords, stockPickerWarehouseFilter, stockSearch]);
-
   // Danh sách gợi ý tồn kho khả dụng cho Quick Combobox trên Form lập phiếu xuất (dừng sớm ở 10 kết quả)
   const quickStockSuggestions = useMemo(() => {
     if (!isOpen || !isQuickStockOpen) return [];
     const searchTerms = buildNormalizedSearchTerms(quickStockQuery);
+    const chunkHitCache = searchTerms ? new Map<string, boolean>() : undefined;
     const records =
       stockRecords.length > 0
         ? stockRecords
@@ -2390,7 +2370,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       }
       if (selectedWarehouseId && st.warehouseId !== selectedWarehouseId) continue;
       if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) continue;
-      const matched = !searchTerms || matchesInventoryStockSearch(st, searchTerms);
+      const matched = !searchTerms || matchesInventoryStockSearch(st, searchTerms, chunkHitCache);
       if (matched) {
         out.push(st);
         if (out.length >= 10) break;
@@ -2413,11 +2393,6 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     return matched;
   }, [isOpen, isQuickStockOpen, quickStockSuggestions, formItems]);
 
-  const pagedStockForPicker = useMemo(() => {
-    const start = (stockPage - 1) * stockPageSize;
-    return availableStockForPicker.slice(start, start + stockPageSize);
-  }, [availableStockForPicker, stockPage, stockPageSize]);
-
   const selectedStockKeySet = useMemo(() => {
     if (!isPickStockOpen) return new Set<string>();
     const set = new Set<string>();
@@ -2427,46 +2402,72 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     return set;
   }, [isPickStockOpen, formItems]);
 
-  const isAllStockPageSelected =
-    pagedStockForPicker.length > 0 &&
-    pagedStockForPicker.every((st) => selectedStockKeySet.has(getStockItemMatchKey(st)));
+  const handleCloseStockPicker = useCallback(() => {
+    setIsPickStockOpen(false);
+  }, []);
 
-  const isSomeStockPageSelected =
-    pagedStockForPicker.some((st) => selectedStockKeySet.has(getStockItemMatchKey(st))) &&
-    !isAllStockPageSelected;
-
-  const selectedFilteredStockCount = useMemo(() => {
-    if (!isPickStockOpen || availableStockForPicker.length === 0) return 0;
-    let count = 0;
-    for (let i = 0; i < availableStockForPicker.length; i++) {
-      if (selectedStockKeySet.has(getStockItemMatchKey(availableStockForPicker[i]))) {
-        count++;
-      }
+  const handleStockPickerDone = useCallback(() => {
+    setIsPickStockOpen(false);
+    setFormItemSearch('');
+    const count = formItemsRef.current.length;
+    if (count > 0) {
+      setFormItemPage(Math.max(1, Math.ceil(count / FORM_ITEM_PAGE_SIZE)));
+      onToast?.(`Đã cập nhật ${count.toLocaleString('vi-VN')} mục vào phiếu xuất kho!`, 'success');
     }
-    return count;
-  }, [isPickStockOpen, availableStockForPicker, selectedStockKeySet]);
+  }, [onToast]);
 
-  const toggleSelectStockPage = () => {
-    if (pagedStockForPicker.length === 0) return;
-    const prev = formItemsRef.current;
+  const handleToggleStockPage = useCallback(
+    (pageItems: InventoryStockRecord[], isAllPageSelected: boolean) => {
+      if (pageItems.length === 0) return;
+      const prev = formItemsRef.current;
 
-    if (isAllStockPageSelected) {
-      const pageKeys = new Set<string>();
-      for (let i = 0; i < pagedStockForPicker.length; i++) {
-        pageKeys.add(getStockItemMatchKey(pagedStockForPicker[i]));
+      if (isAllPageSelected) {
+        const pageKeys = new Set<string>();
+        for (let i = 0; i < pageItems.length; i++) {
+          pageKeys.add(getStockItemMatchKey(pageItems[i]));
+        }
+        const next = prev.filter((it) => !pageKeys.has(getStockItemMatchKey(it)));
+        setFormItems(next);
+        syncDerivedForBatchItems(next);
+      } else {
+        setFormItemSearch('');
+        const existingKeys = new Set<string>();
+        for (let i = 0; i < prev.length; i++) {
+          existingKeys.add(getStockItemMatchKey(prev[i]));
+        }
+        const additions: OutboundItemDetail[] = [];
+        for (let i = 0; i < pageItems.length; i++) {
+          const st = pageItems[i];
+          if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) continue;
+          const k = getStockItemMatchKey(st);
+          if (!existingKeys.has(k)) {
+            existingKeys.add(k);
+            additions.push(buildOutboundItemFromStock(st, prev.length + additions.length));
+          }
+        }
+        if (additions.length === 0) return;
+        const next = [...prev, ...additions];
+        setFormItems(next);
+        setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
+        syncDerivedForBatchItems(next);
+        setFormError('');
       }
-      const next = prev.filter((it) => !pageKeys.has(getStockItemMatchKey(it)));
-      setFormItems(next);
-      syncDerivedForBatchItems(next);
-    } else {
+    },
+    [syncDerivedForBatchItems]
+  );
+
+  const handleSelectAllFilteredStock = useCallback(
+    (filteredItems: InventoryStockRecord[]) => {
+      if (filteredItems.length === 0) return;
       setFormItemSearch('');
+      const prev = formItemsRef.current;
       const existingKeys = new Set<string>();
       for (let i = 0; i < prev.length; i++) {
         existingKeys.add(getStockItemMatchKey(prev[i]));
       }
       const additions: OutboundItemDetail[] = [];
-      for (let i = 0; i < pagedStockForPicker.length; i++) {
-        const st = pagedStockForPicker[i];
+      for (let i = 0; i < filteredItems.length; i++) {
+        const st = filteredItems[i];
         if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) continue;
         const k = getStockItemMatchKey(st);
         if (!existingKeys.has(k)) {
@@ -2480,45 +2481,19 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
       syncDerivedForBatchItems(next);
       setFormError('');
-    }
-  };
+    },
+    [syncDerivedForBatchItems]
+  );
 
-  const selectAllFilteredStock = () => {
-    if (availableStockForPicker.length === 0) return;
-    setFormItemSearch('');
-    const prev = formItemsRef.current;
-    const existingKeys = new Set<string>();
-    for (let i = 0; i < prev.length; i++) {
-      existingKeys.add(getStockItemMatchKey(prev[i]));
-    }
-    const additions: OutboundItemDetail[] = [];
-    for (let i = 0; i < availableStockForPicker.length; i++) {
-      const st = availableStockForPicker[i];
-      if (st.currentQuantity <= 0 && st.currentWeightKg <= 0) continue;
-      const k = getStockItemMatchKey(st);
-      if (!existingKeys.has(k)) {
-        existingKeys.add(k);
-        additions.push(buildOutboundItemFromStock(st, prev.length + additions.length));
-      }
-    }
-    if (additions.length === 0) return;
-    const next = [...prev, ...additions];
-    setFormItems(next);
-    setFormItemPage(Math.max(1, Math.ceil(next.length / FORM_ITEM_PAGE_SIZE)));
-    syncDerivedForBatchItems(next);
-    setFormError('');
-  };
-
-  const clearSelectedFilteredStock = () => {
-    if (availableStockForPicker.length === 0) return;
-    const filterKeys = new Set<string>();
-    for (let i = 0; i < availableStockForPicker.length; i++) {
-      filterKeys.add(getStockItemMatchKey(availableStockForPicker[i]));
-    }
-    const next = formItemsRef.current.filter((it) => !filterKeys.has(getStockItemMatchKey(it)));
-    setFormItems(next);
-    syncDerivedForBatchItems(next);
-  };
+  const handleClearSelectedFilteredStock = useCallback(
+    (filterKeys: Set<string>) => {
+      if (filterKeys.size === 0) return;
+      const next = formItemsRef.current.filter((it) => !filterKeys.has(getStockItemMatchKey(it)));
+      setFormItems(next);
+      syncDerivedForBatchItems(next);
+    },
+    [syncDerivedForBatchItems]
+  );
 
   // Lọc & phân trang các dòng vật tư trong form Lập / Sửa Phiếu Xuất (chỉ quét khi có từ khóa lọc)
   const filteredItemIndices = useMemo<number[] | null>(() => {
@@ -3470,305 +3445,25 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
           )}
       </div>
 
-      {/* Modal Chọn Từ Tồn Kho (Phân trang mượt cho 100.000+ bản ghi, tích chọn nhanh bằng Checkbox) */}
-      {isPickStockOpen && (
-        <div className={`fixed inset-0 ${pickerZIndexClass} flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-2 sm:p-4 overscroll-contain`}>
-          <ModalGuard
-            title="Chọn Hàng Hóa Từ Tồn Kho Khả Dụng"
-            priority={guardPriority + 10}
-            onClose={() => setIsPickStockOpen(false)}
-          />
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-[95vw] 2xl:max-w-[1680px] max-h-[92dvh] flex flex-col overflow-hidden animate-in zoom-in-95">
-            <div className="shrink-0 p-3.5 sm:p-4 border-b border-slate-100 bg-slate-50 flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <h4 className="font-bold text-slate-900 text-sm sm:text-base truncate">
-                  Chọn Hàng Hóa Từ Tồn Kho Khả Dụng
-                </h4>
-                <p className="text-xs text-slate-500 line-clamp-1">
-                  Tích chọn nhanh nhiều vật tư cần xuất kho — Tìm theo mọi thông tin nhập kho (Mã/Tên VT, Bản vẽ, Số phiếu nhập, Hợp đồng, Số kiện, PL, Shipment, NSX, NCC, Ghi chú...)
-                </p>
-              </div>
-              <ModalCloseButton onClick={() => setIsPickStockOpen(false)} />
-            </div>
-
-            <div className="shrink-0 p-3.5 sm:p-4 border-b border-slate-100 flex flex-col sm:flex-row gap-2.5">
-              <div className="relative flex-1">
-                <SmoothInput
-                  type="text"
-                  data-quick-search="modal"
-                  value={stockSearch}
-                  onValueChange={(val) => {
-                    setStockSearch(val);
-                    setStockPage(1);
-                  }}
-                  placeholder="Gõ tìm nhanh mọi thông tin nhập kho (mã/tên VT, bản vẽ, số phiếu nhập, hợp đồng, vị trí, mã lô/số kiện, PL, shipment, ghi chú...)"
-                  className="w-full pl-9 pr-4 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-xs focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none"
-                />
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3 sm:top-2.5" />
-              </div>
-              <div className="w-full sm:w-72 min-w-0">
-                <select
-                  value={stockPickerWarehouseFilter}
-                  onChange={(e) => {
-                    setStockPickerWarehouseFilter(e.target.value);
-                    setStockPage(1);
-                  }}
-                  className="w-full min-w-0 max-w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none truncate"
-                >
-                  <option value="all">
-                    {isAdmin
-                      ? '🌐 Tất cả các kho'
-                      : `Tất cả kho được phép (${authorizedWarehouses.length})`}
-                  </option>
-                  {authorizedWarehouses.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      Kho: {w.name} {w.id === selectedWarehouseId ? ' (Đang chọn)' : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
-              <div className="p-3.5 sm:p-4">
-                <div className="border border-slate-200 rounded-xl overflow-clip bg-white">
-                  <div className="overflow-x-auto">
-                    <table className="w-full min-w-[1080px] text-left text-xs">
-                      <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
-                        <tr>
-                          <th className="p-3 whitespace-nowrap min-w-[140px]">Mã Vật Tư</th>
-                          <th className="p-3 min-w-[280px]">Tên Vật Tư</th>
-                          <th className="p-3 whitespace-nowrap min-w-[160px]">Mã Lô / Số Kiện</th>
-                          <th className="p-3 whitespace-nowrap min-w-[170px]">Packing List / Shipment</th>
-                          <th className="p-3 min-w-[170px]">Kho hàng</th>
-                          <th className="p-3 text-right whitespace-nowrap w-24">Tồn SL</th>
-                          <th className="p-3 text-right whitespace-nowrap w-28">Tồn KL (Kg)</th>
-                          <th className="p-3 w-20 text-center whitespace-nowrap">
-                            <label
-                              className="inline-flex items-center justify-center gap-1.5 cursor-pointer select-none"
-                              title={
-                                isAllStockPageSelected
-                                  ? 'Bỏ chọn tất cả vật tư trên trang này'
-                                  : 'Chọn tất cả vật tư trên trang này'
-                              }
-                            >
-                              <input
-                                type="checkbox"
-                                checked={isAllStockPageSelected}
-                                disabled={pagedStockForPicker.length === 0}
-                                ref={(el) => {
-                                  if (el) el.indeterminate = isSomeStockPageSelected;
-                                }}
-                                onChange={toggleSelectStockPage}
-                                className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 border-slate-300 cursor-pointer disabled:opacity-40"
-                              />
-                              <span>Chọn</span>
-                            </label>
-                          </th>
-                          <th className="p-3 w-28 text-center whitespace-nowrap">Thao tác</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {pagedStockForPicker.length === 0 ? (
-                          <tr>
-                            <td colSpan={9} className="p-8 text-center text-slate-400">
-                              Không tìm thấy mặt hàng tồn kho nào phù hợp.
-                            </td>
-                          </tr>
-                        ) : (
-                          pagedStockForPicker.map((st) => {
-                            const isChecked = selectedStockKeySet.has(getStockItemMatchKey(st));
-                            return (
-                              <tr
-                                key={st.id}
-                                onDoubleClick={() => selectSingleStockItem(st, true)}
-                                onClick={() => toggleStockItemSelection(st)}
-                                className={`cursor-pointer select-none transition-colors ${
-                                  isChecked
-                                    ? 'bg-blue-50/70 hover:bg-blue-100/60'
-                                    : 'hover:bg-slate-50'
-                                }`}
-                                title="Bấm 'Chọn' hoặc Nhấp đúp chuột để đưa ngay vào phiếu xuất"
-                              >
-                                <td className="p-3 font-mono font-bold text-blue-700 whitespace-nowrap" data-user-content="true">
-                                  {st.materialCode}
-                                </td>
-                                <td className="p-3">
-                                  <span className="font-semibold text-slate-900 block leading-snug" data-user-content="true">
-                                    {st.materialName}
-                                  </span>
-                                  <span className="text-[11px] text-slate-500 block">
-                                    <span>ĐVT:</span> <span data-user-content="true">{st.unit}</span>
-                                  </span>
-                                  {(() => {
-                                    const dwgText = getDisplayDrawingText(st);
-                                    if (!dwgText) return null;
-                                    return (
-                                      <span className="text-[11px] text-indigo-700 font-mono block mt-0.5 break-words">
-                                        <span>Bản vẽ:</span> <span data-user-content="true">{dwgText}</span>
-                                      </span>
-                                    );
-                                  })()}
-                                </td>
-                                <td className="p-3 font-mono font-semibold text-slate-800 break-words" data-user-content="true">
-                                  {st.packageNo}
-                                </td>
-                                <td className="p-3">
-                                  <span className="font-mono text-slate-700 block" data-user-content="true">
-                                    {st.packingListNo}
-                                  </span>
-                                  <span className="font-mono text-slate-400 text-[11px]" data-user-content="true">
-                                    {st.shipment}
-                                  </span>
-                                </td>
-                                <td className="p-3">
-                                  <span className="text-[11px] font-medium text-slate-600 bg-slate-100 px-2 py-0.5 rounded inline-block">
-                                    {st.warehouseName ? (
-                                      <span data-user-content="true">{st.warehouseName}</span>
-                                    ) : (
-                                      <span>Kho hiện tại</span>
-                                    )}
-                                  </span>
-                                  {st.storageLocation && (
-                                    <span className="block mt-1 text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
-                                      <span>Vị trí:</span> <span data-user-content="true">{st.storageLocation}</span>
-                                    </span>
-                                  )}
-                                </td>
-                                <td className="p-3 text-right font-bold text-slate-900 font-mono tabular-nums whitespace-nowrap">
-                                  {st.currentQuantity.toLocaleString('vi-VN', {
-                                    maximumFractionDigits: 4
-                                  })}
-                                </td>
-                                <td className="p-3 text-right font-mono font-medium text-emerald-700 tabular-nums whitespace-nowrap">
-                                  {st.currentWeightKg.toLocaleString('vi-VN', {
-                                    minimumFractionDigits: 0,
-                                    maximumFractionDigits: 2
-                                  })}
-                                </td>
-                                <td
-                                  className="p-2.5 text-center"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    checked={isChecked}
-                                    onChange={() => toggleStockItemSelection(st)}
-                                    className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 border-slate-300 cursor-pointer"
-                                    title={
-                                      isChecked
-                                        ? `Bỏ chọn vật tư ${st.materialCode}`
-                                        : `Chọn xuất kho vật tư ${st.materialCode}`
-                                    }
-                                  />
-                                </td>
-                                <td
-                                  className="p-2.5 text-center"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <button
-                                    type="button"
-                                    onClick={() => selectSingleStockItem(st, true)}
-                                    className={`px-2.5 py-1 rounded-lg text-xs font-bold transition shadow-xs inline-flex items-center gap-1 ${
-                                      isChecked
-                                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                                        : 'bg-blue-600 hover:bg-blue-700 text-white'
-                                    }`}
-                                    title="Đưa ngay vào phiếu xuất và đóng hộp thoại"
-                                  >
-                                    {isChecked ? (
-                                      <>
-                                        <Check className="w-3.5 h-3.5" />
-                                        <span>Đã chọn</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Plus className="w-3.5 h-3.5" />
-                                        <span>Chọn</span>
-                                      </>
-                                    )}
-                                  </button>
-                                </td>
-                              </tr>
-                            );
-                          })
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <PaginationBar
-              currentPage={stockPage}
-              totalItems={availableStockForPicker.length}
-              pageSize={stockPageSize}
-              onPageChange={setStockPage}
-              onPageSizeChange={setStockPageSize}
-              pageSizeOptions={[50, 100, 200]}
-              itemLabel="mặt hàng tồn"
-              className="shrink-0 bg-white border-t border-slate-200 shadow-[0_-4px_12px_-4px_rgba(15,23,42,0.06)]"
-            />
-
-            <div className="shrink-0 p-3.5 sm:p-4 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="text-xs text-slate-600 flex flex-wrap items-center gap-1.5">
-                <span>
-                  Đã chọn trong phiếu xuất:{' '}
-                  <strong className="text-blue-700 font-bold tabular-nums">
-                    {formItems.length.toLocaleString('vi-VN')}
-                  </strong>{' '}
-                  mục hàng
-                </span>
-                {availableStockForPicker.length > 0 && (
-                  <span className="text-slate-400">
-                    ({selectedFilteredStockCount.toLocaleString('vi-VN')}/
-                    {availableStockForPicker.length.toLocaleString('vi-VN')} mục khả dụng đang hiển thị)
-                  </span>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-end gap-2">
-                {availableStockForPicker.length > pagedStockForPicker.length &&
-                  selectedFilteredStockCount < availableStockForPicker.length && (
-                    <button
-                      type="button"
-                      onClick={selectAllFilteredStock}
-                      className="px-3 py-2 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 rounded-xl text-xs font-semibold transition min-h-[38px]"
-                    >
-                      Chọn hết {availableStockForPicker.length.toLocaleString('vi-VN')} kết quả lọc
-                    </button>
-                  )}
-
-                {selectedFilteredStockCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={clearSelectedFilteredStock}
-                    className="px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl text-xs font-semibold transition min-h-[38px]"
-                  >
-                    Bỏ chọn ({selectedFilteredStockCount.toLocaleString('vi-VN')})
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsPickStockOpen(false);
-                    setFormItemSearch('');
-                    if (formItems.length > 0) {
-                      setFormItemPage(Math.max(1, Math.ceil(formItems.length / FORM_ITEM_PAGE_SIZE)));
-                      onToast?.(`Đã cập nhật ${formItems.length.toLocaleString('vi-VN')} mục vào phiếu xuất kho!`, 'success');
-                    }
-                  }}
-                  className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-sm shadow-blue-500/20 transition active:scale-95 min-h-[38px]"
-                >
-                  Xong ({formItems.length.toLocaleString('vi-VN')} mục)
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <OutboundStockPickerModal
+        isOpen={isPickStockOpen}
+        onClose={handleCloseStockPicker}
+        onDone={handleStockPickerDone}
+        stockRecords={stockRecords}
+        defaultWarehouseId={selectedWarehouseId}
+        authorizedWarehouses={authorizedWarehouses}
+        isAdmin={isAdmin}
+        formItemsCount={formItems.length}
+        selectedStockKeySet={selectedStockKeySet}
+        getMatchKey={getStockItemMatchKey}
+        onSelectSingleStock={selectSingleStockItem}
+        onToggleStockItem={toggleStockItemSelection}
+        onToggleStockPage={handleToggleStockPage}
+        onSelectAllFiltered={handleSelectAllFilteredStock}
+        onClearSelectedFiltered={handleClearSelectedFilteredStock}
+        pickerZIndexClass={pickerZIndexClass}
+        guardPriority={guardPriority + 10}
+      />
     </>
   );
 };

@@ -1751,6 +1751,7 @@ export function applyStockAttributeFilters(
   }
 
   const result: InventoryStockRecord[] = [];
+  const chunkHitCache = searchTerms ? new Map<string, boolean>() : undefined;
   for (let i = 0; i < baseRecords.length; i++) {
     const r = baseRecords[i];
     if (allowedSet && !allowedSet.has(r.warehouseId)) continue;
@@ -1764,7 +1765,7 @@ export function applyStockAttributeFilters(
     if (catQ && !getCachedCleanLower(r.category).includes(catQ)) continue;
     if (dwgQ && !matchesDrawingNoFilter(r, dwgQ)) continue;
     if (locQ && !getCachedCleanLower(r.storageLocation).includes(locQ)) continue;
-    if (searchTerms && !matchesInventoryStockSearch(r, searchTerms)) continue;
+    if (searchTerms && !matchesInventoryStockSearch(r, searchTerms, chunkHitCache)) continue;
     result.push(r);
   }
 

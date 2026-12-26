@@ -11,6 +11,8 @@ import {
   type NormalizedSearchTerms
 } from './additiveMerge.ts';
 
+const ASCII_PRINTABLE_REGEX = /^[\x20-\x7E\n]*$/;
+
 function cleanMeaningfulValue(raw?: string | null): string {
   if (!raw) return '';
   const cleaned = cleanMaterialText(raw);
@@ -147,40 +149,179 @@ export function matchesDrawingNoFilter(
   return false;
 }
 
-export function matchesInventoryStockSearch(
-  record: InventoryStockRecord,
-  terms: NormalizedSearchTerms | null
-): boolean {
-  if (!terms) return true;
-  if (
-    matchesSearchField(record.materialName, terms) ||
-    matchesSearchField(record.materialCode, terms) ||
-    matchesSearchField(record.drawingNo, terms) ||
-    matchesSearchField(record.packingListNo, terms) ||
-    matchesSearchField(record.shipment, terms) ||
-    matchesSearchField(record.packageName, terms) ||
-    matchesSearchField(record.packageNo, terms) ||
-    matchesSearchField(record.category, terms) ||
-    matchesSearchField(record.manufacturer, terms) ||
-    matchesSearchField(record.supplier, terms) ||
-    matchesSearchField(record.storageLocation, terms) ||
-    matchesSearchField(record.warehouseName, terms) ||
-    matchesSearchField(record.unit, terms)
-  ) {
-    return true;
-  }
+export interface DirectSearchBlob {
+  norm: string;
+  code: string;
+  folded: string;
+}
 
-  const dwgs = record.allDrawingNos;
-  if (dwgs) {
-    for (let i = 0; i < dwgs.length; i++) {
-      if (matchesSearchField(dwgs[i], terms)) return true;
+export interface IndexedInventoryStockItem {
+  record: InventoryStockRecord;
+  matchKey: string;
+  directNorm: string;
+  directCode: string;
+  directFolded: string;
+}
+
+const directBlobWeakCache = new WeakMap<InventoryStockRecord, DirectSearchBlob>();
+
+function buildDirectSearchBlob(record: InventoryStockRecord): DirectSearchBlob {
+  const cached = directBlobWeakCache.get(record);
+  if (cached) return cached;
+
+  const parts: string[] = [];
+  const push = (val?: string | null) => {
+    if (!val) return;
+    const s = typeof val === 'string' ? val : String(val);
+    if (s) parts.push(s);
+  };
+
+  push(record.materialName);
+  push(record.materialCode);
+  push(record.drawingNo);
+  push(record.packingListNo);
+  push(record.shipment);
+  push(record.packageName);
+  push(record.packageNo);
+  push(record.category);
+  push(record.manufacturer);
+  push(record.supplier);
+  push(record.storageLocation);
+  push(record.warehouseName);
+  push(record.unit);
+  if (record.allDrawingNos) {
+    for (let i = 0; i < record.allDrawingNos.length; i++) {
+      push(record.allDrawingNos[i]);
     }
   }
+
+  const joined = parts.join('\n');
+  let blob: DirectSearchBlob;
+  if (ASCII_PRINTABLE_REGEX.test(joined)) {
+    const lower = joined.toLowerCase();
+    blob = { norm: lower, code: lower, folded: lower };
+  } else {
+    const norm = joined
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .normalize('NFC')
+      .toLowerCase();
+    const code = norm.replace(/[\u2010-\u2015\u2212]/g, '-');
+    const folded = code
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd');
+    blob = { norm, code, folded };
+  }
+
+  directBlobWeakCache.set(record, blob);
+  return blob;
+}
+
+export function buildStockItemMatchKey(item: {
+  warehouseId?: string;
+  packingListNo?: string;
+  shipment?: string;
+  packageNo?: string;
+  materialCode?: string;
+  materialName?: string;
+  drawingNo?: string;
+  category?: string;
+}): string {
+  const wh = (item.warehouseId || '').trim().toUpperCase();
+  const pl = (item.packingListNo || 'N/A').trim().toUpperCase();
+  const shp = (item.shipment || 'N/A').trim().toUpperCase();
+  const pkg = (item.packageNo || 'N/A').trim().toUpperCase();
+  const code = (item.materialCode || 'N/A').trim().toUpperCase();
+  const name = (item.materialName || 'N/A').trim().toUpperCase();
+  const dwg = (item.drawingNo || 'N/A').trim().toUpperCase();
+  const cat = (item.category || 'N/A').trim().toUpperCase();
+  return `${wh}__${pl}__${shp}__${pkg}__${code}__${name}__${dwg}__${cat}`;
+}
+
+/**
+ * Tạo chỉ mục tìm kiếm phẳng một lần (cache qua WeakMap theo từng bản ghi),
+ * giúp lọc 50.000+ dòng chỉ mất vài mili-giây mỗi lần gõ phím.
+ */
+export function indexInventoryStockRecord(
+  record: InventoryStockRecord,
+  matchKey?: string
+): IndexedInventoryStockItem {
+  const blob = buildDirectSearchBlob(record);
+  return {
+    record,
+    matchKey: matchKey ?? buildStockItemMatchKey(record),
+    directNorm: blob.norm,
+    directCode: blob.code,
+    directFolded: blob.folded
+  };
+}
+
+/**
+ * Tạo hàm kiểm tra khớp nhanh cho 1 truy vấn tìm kiếm duy nhất.
+ * Lưu cache kết quả theo từng chuỗi extraSearchChunks dùng chung (mỗi phiếu nhập chỉ quét 1 lần thay vì lặp lại 500–5.000 lần).
+ */
+export function createInventoryStockMatcher(
+  terms: NormalizedSearchTerms
+): (item: IndexedInventoryStockItem) => boolean {
+  const raw = terms.raw;
+  const code = terms.code;
+  const folded = terms.folded;
+  const hasDistinctCode = code !== raw;
+  const hasDistinctFolded = folded !== '' && folded !== raw && folded !== code;
+  const chunkHitCache = new Map<string, boolean>();
+
+  return (item: IndexedInventoryStockItem): boolean => {
+    if (item.directNorm.includes(raw)) return true;
+    if (item.directCode !== item.directNorm && item.directCode.includes(code)) return true;
+    if (hasDistinctCode && item.directCode.includes(code)) return true;
+    if (folded) {
+      if (item.directFolded !== item.directNorm || hasDistinctFolded) {
+        if (item.directFolded.includes(folded)) return true;
+      }
+    }
+
+    const chunks = item.record.extraSearchChunks;
+    if (chunks) {
+      for (let i = 0; i < chunks.length; i++) {
+        const chunk = chunks[i];
+        let hit = chunkHitCache.get(chunk);
+        if (hit === undefined) {
+          hit = matchesSearchField(chunk, terms);
+          chunkHitCache.set(chunk, hit);
+        }
+        if (hit) return true;
+      }
+    }
+    return false;
+  };
+}
+
+export function matchesInventoryStockSearch(
+  record: InventoryStockRecord,
+  terms: NormalizedSearchTerms | null,
+  chunkHitCache?: Map<string, boolean>
+): boolean {
+  if (!terms) return true;
+  const blob = buildDirectSearchBlob(record);
+  if (blob.norm.includes(terms.raw)) return true;
+  if (blob.code !== blob.norm && blob.code.includes(terms.code)) return true;
+  if (terms.code !== terms.raw && blob.code.includes(terms.code)) return true;
+  if (terms.folded && blob.folded.includes(terms.folded)) return true;
 
   const chunks = record.extraSearchChunks;
   if (chunks) {
     for (let i = 0; i < chunks.length; i++) {
-      if (matchesSearchField(chunks[i], terms)) return true;
+      const chunk = chunks[i];
+      if (chunkHitCache) {
+        let hit = chunkHitCache.get(chunk);
+        if (hit === undefined) {
+          hit = matchesSearchField(chunk, terms);
+          chunkHitCache.set(chunk, hit);
+        }
+        if (hit) return true;
+      } else if (matchesSearchField(chunk, terms)) {
+        return true;
+      }
     }
   }
 

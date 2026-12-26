@@ -8,7 +8,9 @@ import {
 } from '../services/storage.ts';
 import { buildNormalizedSearchTerms } from './additiveMerge.ts';
 import {
+  createInventoryStockMatcher,
   getDisplayDrawingText,
+  indexInventoryStockRecord,
   matchesInventoryStockSearch
 } from './inventoryStockSearch.ts';
 
@@ -264,5 +266,66 @@ describe('inventoryStockSearch', () => {
       applyStockAttributeFilters(perWh, { searchQuery: 'Cây' }).length,
       1
     );
+  });
+
+  it('matches identically and filters 50,000 stock records rapidly via createInventoryStockMatcher', () => {
+    const sharedHeader = 'PNK26-9999\n2026-05-10\n10/05/2026\nHD-SUPER-50K\nNguyễn Văn Test\nHàng thép kết cấu';
+    const bigStock = Array.from({ length: 50000 }, (_, i) => ({
+      id: `stk-${i}`,
+      warehouseId: i % 2 === 0 ? 'wh-1' : 'wh-2',
+      warehouseName: i % 2 === 0 ? 'Kho Long Phú 1' : 'Kho Bãi Cảng',
+      materialCode: `VT-${String(i).padStart(5, '0')}`,
+      materialName: `Vật tư thép hình ${i}`,
+      unit: 'Cây',
+      packingListNo: `PL-${Math.floor(i / 200)}`,
+      shipment: `SHP-${Math.floor(i / 500)}`,
+      manufacturer: 'Posco',
+      supplier: 'PetroSteel',
+      packageNo: `PKG-${Math.floor(i / 50)}`,
+      packageName: `Kiện ${Math.floor(i / 50)}`,
+      category: 'Kết cấu thép',
+      drawingNo: i === 42424 ? 'DWG-TARGET-42424 Rev.C' : `DWG-${i % 1000}`,
+      storageLocation: `Bãi A${i % 20}`,
+      currentQuantity: 10,
+      currentWeightKg: 100,
+      inboundQuantity: 10,
+      inboundWeightKg: 100,
+      returnInboundQuantity: 0,
+      returnInboundWeightKg: 0,
+      outboundQuantity: 0,
+      outboundWeightKg: 0,
+      transferOutboundQuantity: 0,
+      transferOutboundWeightKg: 0,
+      lastUpdated: '2026-05-10',
+      extraSearchChunks: [sharedHeader]
+    }));
+
+    const indexed = bigStock.map((r) => indexInventoryStockRecord(r));
+
+    const dwgTerms = buildNormalizedSearchTerms('dwg-target-42424');
+    assert.ok(dwgTerms);
+    const t0 = performance.now();
+    const dwgMatcher = createInventoryStockMatcher(dwgTerms);
+    const dwgHits = indexed.filter((entry) => dwgMatcher(entry));
+    const dwgElapsedMs = performance.now() - t0;
+    assert.equal(dwgHits.length, 1);
+    assert.equal(dwgHits[0].record.materialCode, 'VT-42424');
+    assert.ok(dwgElapsedMs < 500, `Expected fast 50k drawing search, took ${dwgElapsedMs.toFixed(1)}ms`);
+
+    // Tìm theo thông tin phiếu nhập dùng chung (shared header chunk được cache 1 lần)
+    const headerTerms = buildNormalizedSearchTerms('hd-super-50k');
+    assert.ok(headerTerms);
+    const t1 = performance.now();
+    const headerMatcher = createInventoryStockMatcher(headerTerms);
+    const headerHits = indexed.filter((entry) => headerMatcher(entry));
+    const headerElapsedMs = performance.now() - t1;
+    assert.equal(headerHits.length, 50000);
+    assert.ok(headerElapsedMs < 500, `Expected fast 50k shared-chunk search, took ${headerElapsedMs.toFixed(1)}ms`);
+
+    // Tìm không khớp bất kỳ dòng nào
+    const missTerms = buildNormalizedSearchTerms('khong-bao-gio-khop-99999');
+    assert.ok(missTerms);
+    const missMatcher = createInventoryStockMatcher(missTerms);
+    assert.equal(indexed.filter((entry) => missMatcher(entry)).length, 0);
   });
 });
