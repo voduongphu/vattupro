@@ -617,9 +617,12 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
     []
   );
 
+  const isClosingAfterSaveRef = useRef(false);
+
   // Theo dõi thay đổi từ StorageService khi modal đang mở để giữ danh sách tham chiếu luôn mới
   useEffect(() => {
     if (!isOpen) {
+      isClosingAfterSaveRef.current = false;
       autoCodedRowIdsRef.current.clear();
       setIsCatalogModalOpen(false);
       setIsQuickCatalogOpen(false);
@@ -632,7 +635,9 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
       return;
     }
 
+    isClosingAfterSaveRef.current = false;
     const syncLists = () => {
+      if (isClosingAfterSaveRef.current) return;
       setReceipts(StorageService.getInboundReceipts());
       setWarehouses(StorageService.getWarehouses());
       setMaterials(StorageService.getMaterials());
@@ -2131,15 +2136,21 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
       });
     }
 
-    const codeResolver = createInboundMaterialCodeResolver({
-      materials: StorageService.getMaterials(),
-      inbounds: latestReceipts,
-      outbounds: StorageService.getOutboundReceipts(),
-      osd: StorageService.getOsdReceipts(),
-      extraItems: workingFormItems,
-      warehouse: wh,
-      defaultCategory: effCategory.trim()
-    });
+    let cachedCodeResolver: ReturnType<typeof createInboundMaterialCodeResolver> | null = null;
+    const getCodeResolver = () => {
+      if (!cachedCodeResolver) {
+        cachedCodeResolver = createInboundMaterialCodeResolver({
+          materials: StorageService.getMaterials(),
+          inbounds: latestReceipts,
+          outbounds: StorageService.getOutboundReceipts(),
+          osd: StorageService.getOsdReceipts(),
+          extraItems: workingFormItems,
+          warehouse: wh,
+          defaultCategory: effCategory.trim()
+        });
+      }
+      return cachedCodeResolver;
+    };
 
     const headerSupplier = effSupplier.trim();
     const headerMaker = effManufacturer.trim();
@@ -2192,12 +2203,15 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
             ? itemMaker
             : headerMaker || 'N/A';
 
-      const resolvedMatCode = codeResolver.resolve(
-        cleanMaterialCode(it.materialCode),
-        cleanMaterialText(it.materialName),
-        effectiveCat,
-        wh
-      );
+      const explicitMatCode = cleanMaterialCode(it.materialCode);
+      const resolvedMatCode = explicitMatCode
+        ? explicitMatCode
+        : getCodeResolver().resolve(
+            explicitMatCode,
+            cleanMaterialText(it.materialName),
+            effectiveCat,
+            wh
+          );
 
       const plVal = cleanMaterialText(it.packingListNo) || headerPl || 'N/A';
       const shpVal = cleanMaterialText(it.shipment) || headerShipment || 'N/A';
@@ -2267,14 +2281,15 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
         lastEditedAt: new Date().toISOString()
       };
 
+      isClosingAfterSaveRef.current = true;
       StorageService.updateInboundReceipt(editingReceipt.id, updatedReceipt);
       clearDirtyBaselines();
+      const afterSaveReceipts = StorageService.getInboundReceipts();
+      const targetCodeKey = normKey(trimmedCode);
       const refreshed =
-        StorageService.getInboundReceipts().find((r) => r.id === editingReceipt.id) ||
-        StorageService.getInboundReceipts().find(
-          (r) => normKey(r.receiptCode) === normKey(trimmedCode)
-        ) ||
-        updatedReceipt;
+        afterSaveReceipts.find(
+          (r) => r.id === editingReceipt.id || normKey(r.receiptCode) === targetCodeKey
+        ) || updatedReceipt;
       onToast?.(`Đã cập nhật phiếu nhập kho "${trimmedCode}" thành công!`, 'success');
       onSaved?.(refreshed, 'edit');
       onClose();
@@ -2312,6 +2327,7 @@ export const InboundFormModal: React.FC<InboundFormModalProps> = ({
       createdBy: actorUserCode
     };
 
+    isClosingAfterSaveRef.current = true;
     StorageService.addInboundReceipt(newReceipt);
     clearDirtyBaselines();
     onToast?.(`Đã lập phiếu nhập kho "${trimmedCode}" thành công!`, 'success');

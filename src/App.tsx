@@ -109,19 +109,12 @@ const MainLayout: React.FC = () => {
     return () => window.cancelAnimationFrame(rafId);
   }, [activeTab, scrollViewportToTop]);
 
-  const selectTabInternal = useCallback(
-    (tab: string) => {
+  const selectTabInternal = useCallback((tab: string) => {
+    setIsMobileMenuOpen(false);
+    React.startTransition(() => {
       setActiveTab(tab);
-      setIsMobileMenuOpen(false);
-      scrollViewportToTop();
-      if (typeof window !== 'undefined') {
-        window.requestAnimationFrame(() => {
-          scrollViewportToTop();
-        });
-      }
-    },
-    [scrollViewportToTop]
-  );
+    });
+  }, []);
 
   const handleSelectTab = useCallback(
     (tab: string) => {

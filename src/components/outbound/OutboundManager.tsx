@@ -1548,7 +1548,6 @@ export const OutboundManager: React.FC<OutboundManagerProps> = ({
           setEditingReceipt(null);
         }}
         onSaved={(savedReceipt, mode) => {
-          loadData();
           if (mode === 'edit' && viewingReceipt?.id === savedReceipt.id) {
             setViewingReceipt(savedReceipt);
           }

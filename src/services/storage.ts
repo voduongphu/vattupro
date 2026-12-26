@@ -184,8 +184,52 @@ function emitLocalMutation(
   });
 }
 
-// Version counter cho cache tính toán tồn kho
+// Version counter cho cache tính toán tồn kho & cache danh sách đã chuẩn hóa / lọc tombstone
 let inventoryVersion = 1;
+let tombstoneVersion = 1;
+let inboundDataVersion = 1;
+let outboundDataVersion = 1;
+let materialsDataVersion = 1;
+let warehousesDataVersion = 1;
+let osdDataVersion = 1;
+let materialsSyncDoneReceiptSig = '';
+
+let cachedInboundVersionKey = '';
+let cachedInboundReceipts: InboundReceipt[] = [];
+let cachedOutboundVersionKey = '';
+let cachedOutboundReceipts: OutboundReceipt[] = [];
+let cachedMaterialsVersionKey = '';
+let cachedMaterials: MaterialItem[] = [];
+let cachedWarehousesVersionKey = '';
+let cachedWarehouses: Warehouse[] = [];
+let cachedOsdVersionKey = '';
+let cachedOsdReceipts: OsdReceipt[] = [];
+
+function bumpVersionForKey(key: string): void {
+  if (key === STORAGE_KEYS.INBOUND || key === STORAGE_KEYS.DELETED_INBOUND) {
+    inboundDataVersion++;
+    inventoryVersion++;
+  } else if (key === STORAGE_KEYS.OUTBOUND || key === STORAGE_KEYS.DELETED_OUTBOUND) {
+    outboundDataVersion++;
+    inventoryVersion++;
+  } else if (key === STORAGE_KEYS.MATERIALS || key === STORAGE_KEYS.DELETED_MATERIALS) {
+    materialsDataVersion++;
+  } else if (key === STORAGE_KEYS.WAREHOUSES) {
+    warehousesDataVersion++;
+    inventoryVersion++;
+  } else if (key === STORAGE_KEYS.OSD) {
+    osdDataVersion++;
+    inventoryVersion++;
+  } else if (key === STORAGE_KEYS.TOMBSTONES) {
+    tombstoneVersion++;
+    inventoryVersion++;
+  }
+}
+
+function getReceiptDataSig(): string {
+  return `${inboundDataVersion}:${outboundDataVersion}:${tombstoneVersion}`;
+}
+
 let cachedBaseVersion = -1;
 let cachedBaseRecords: InventoryStockRecord[] = [];
 let cachedMergedReportVersion = -1;
@@ -454,17 +498,7 @@ function getItem<T>(key: string, defaultValue: T): T {
 
 function setItem<T>(key: string, value: T): void {
   memoryCache.set(key, value);
-
-  if (
-    key === STORAGE_KEYS.INBOUND ||
-    key === STORAGE_KEYS.OUTBOUND ||
-    key === STORAGE_KEYS.WAREHOUSES ||
-    key === STORAGE_KEYS.OSD ||
-    key === STORAGE_KEYS.DELETED_INBOUND ||
-    key === STORAGE_KEYS.DELETED_OUTBOUND
-  ) {
-    inventoryVersion++;
-  }
+  bumpVersionForKey(key);
 
   // Ghi bất đồng bộ xuống IndexedDB (hỗ trợ hàng trăm MB / >100.000 dòng mượt mà)
   void idbPut(key, value);
@@ -1784,6 +1818,7 @@ export const StorageService = {
         const idbMap = await idbGetAll(db);
         idbMap.forEach((val, key) => {
           memoryCache.set(key, val);
+          bumpVersionForKey(key);
         });
       }
 
@@ -1796,6 +1831,7 @@ export const StorageService = {
             if (raw !== null && raw !== undefined) {
               const parsed = JSON.parse(raw);
               memoryCache.set(key, parsed);
+              bumpVersionForKey(key);
               void idbPut(key, parsed);
               if (LARGE_DATA_KEYS.has(key)) {
                 localStorage.removeItem(key);
@@ -1879,16 +1915,7 @@ export const StorageService = {
     for (let i = 0; i < entries.length; i++) {
       const { key, value } = entries[i];
       memoryCache.set(key, value);
-      if (
-        key === STORAGE_KEYS.INBOUND ||
-        key === STORAGE_KEYS.OUTBOUND ||
-        key === STORAGE_KEYS.WAREHOUSES ||
-        key === STORAGE_KEYS.OSD ||
-        key === STORAGE_KEYS.DELETED_INBOUND ||
-        key === STORAGE_KEYS.DELETED_OUTBOUND
-      ) {
-        inventoryVersion++;
-      }
+      bumpVersionForKey(key);
       idbBatchQueue.set(key, value);
       if (LARGE_DATA_KEYS.has(key)) {
         try {
@@ -2197,9 +2224,19 @@ export const StorageService = {
   // WAREHOUSES
   getWarehouses(): Warehouse[] {
     this.ensureInitialized();
+    const verKey = `${warehousesDataVersion}:${tombstoneVersion}`;
+    if (cachedWarehousesVersionKey === verKey) {
+      return cachedWarehouses;
+    }
     const tombstones = this.getTombstones();
     const whs = getItem<Warehouse[]>(STORAGE_KEYS.WAREHOUSES, []);
-    return whs.filter((w) => !isRecordDeleted(tombstones.warehouses, [w.id, normKey(w.code)], w.updatedAt));
+    const result =
+      Object.keys(tombstones.warehouses).length === 0
+        ? whs
+        : whs.filter((w) => !isRecordDeleted(tombstones.warehouses, [w.id, normKey(w.code)], w.updatedAt));
+    cachedWarehouses = result;
+    cachedWarehousesVersionKey = verKey;
+    return result;
   },
 
   saveWarehouses(whs: Warehouse[]): void {
@@ -2254,10 +2291,19 @@ export const StorageService = {
   // MATERIALS
   getMaterials(): MaterialItem[] {
     this.ensureInitialized();
+    const verKey = `${materialsDataVersion}:${tombstoneVersion}`;
+    if (cachedMaterialsVersionKey === verKey) {
+      return cachedMaterials;
+    }
     const tombstones = this.getTombstones();
     const mats = getItem<MaterialItem[]>(STORAGE_KEYS.MATERIALS, []);
-    if (Object.keys(tombstones.materials).length === 0) return mats;
-    return mats.filter((m) => !isRecordDeleted(tombstones.materials, [m.id, normKey(m.code)], m.updatedAt));
+    const result =
+      Object.keys(tombstones.materials).length === 0
+        ? mats
+        : mats.filter((m) => !isRecordDeleted(tombstones.materials, [m.id, normKey(m.code)], m.updatedAt));
+    cachedMaterials = result;
+    cachedMaterialsVersionKey = verKey;
+    return result;
   },
 
   saveMaterials(mats: MaterialItem[]): void {
@@ -2454,13 +2500,35 @@ export const StorageService = {
     emitMutation?: boolean;
     notify?: boolean;
     fromRemoteSync?: boolean;
+    onlyIfDirty?: boolean;
+    onlyInbounds?: InboundReceipt[];
+    onlyOutbounds?: OutboundReceipt[];
+    markCleanIfPrevClean?: boolean;
   }): { added: number; updated: number; changed: boolean } {
-    const inbounds = this.getInboundReceipts();
-    const outbounds = this.getOutboundReceipts();
-    const hasReceipts = inbounds.length > 0 || outbounds.length > 0;
     const isRemoteSync = Boolean(options?.fromRemoteSync);
+    const hasIncrementalScope =
+      Array.isArray(options?.onlyInbounds) || Array.isArray(options?.onlyOutbounds);
+    const wasBaselineDoneInitial = safeLocalGetRaw(AUTO_MAT_SYNC_BASELINE_KEY) === 'true';
 
-    let wasBaselineDone = safeLocalGetRaw(AUTO_MAT_SYNC_BASELINE_KEY) === 'true';
+    if (
+      options?.onlyIfDirty &&
+      !options.forceFromReceipts &&
+      !hasIncrementalScope &&
+      wasBaselineDoneInitial &&
+      materialsSyncDoneReceiptSig === getReceiptDataSig()
+    ) {
+      return { added: 0, updated: 0, changed: false };
+    }
+
+    const useIncremental =
+      hasIncrementalScope && !options?.forceFromReceipts && wasBaselineDoneInitial;
+    const inbounds = useIncremental ? options?.onlyInbounds || [] : this.getInboundReceipts();
+    const outbounds = useIncremental ? options?.onlyOutbounds || [] : this.getOutboundReceipts();
+    const hasReceipts = useIncremental
+      ? inbounds.length > 0 || outbounds.length > 0
+      : inbounds.length > 0 || outbounds.length > 0;
+
+    let wasBaselineDone = wasBaselineDoneInitial;
     const inBootBaselineWindow =
       !isRemoteSync &&
       bootBaselineStartedAtMs > 0 &&
@@ -2716,12 +2784,20 @@ export const StorageService = {
       }
     }
 
+    if (!useIncremental || options?.markCleanIfPrevClean) {
+      materialsSyncDoneReceiptSig = getReceiptDataSig();
+    }
+
     return { added, updated, changed };
   },
 
   // INBOUND RECEIPTS
   getInboundReceipts(): InboundReceipt[] {
     this.ensureInitialized();
+    const verKey = `${inboundDataVersion}:${tombstoneVersion}`;
+    if (cachedInboundVersionKey === verKey) {
+      return cachedInboundReceipts;
+    }
     const inbounds = getItem<InboundReceipt[]>(STORAGE_KEYS.INBOUND, []);
     let repaired = false;
     const normalized = inbounds.map((r) => {
@@ -2748,10 +2824,15 @@ export const StorageService = {
       this.saveInboundReceipts(normalized);
     }
     const tombstones = this.getTombstones();
-    if (Object.keys(tombstones.inbound).length === 0) return normalized;
-    return normalized.filter(
-      (r) => !isRecordDeleted(tombstones.inbound, [r.id, normKey(r.receiptCode), r.receiptCode], r.updatedAt)
-    );
+    const result =
+      Object.keys(tombstones.inbound).length === 0
+        ? normalized
+        : normalized.filter(
+            (r) => !isRecordDeleted(tombstones.inbound, [r.id, normKey(r.receiptCode), r.receiptCode], r.updatedAt)
+          );
+    cachedInboundReceipts = result;
+    cachedInboundVersionKey = `${inboundDataVersion}:${tombstoneVersion}`;
+    return result;
   },
 
   saveInboundReceipts(inbounds: InboundReceipt[]): void {
@@ -2767,13 +2848,18 @@ export const StorageService = {
     if (rcps.length === 0) return { addedCount: 0, newMaterialsCount: 0 };
 
     const now = Date.now();
+    const wasMatSyncClean = materialsSyncDoneReceiptSig === getReceiptDataSig();
     const stampedRcps = rcps.map((r) => ({ ...r, updatedAt: now }));
     const tombstones = this.getTombstones();
     const existingInbounds = this.getInboundReceipts();
     const mergedIn = mergeInboundReceiptsAdditive(existingInbounds, stampedRcps, tombstones.inbound);
     this.saveInboundReceipts(mergedIn.list);
 
-    const matSync = this.syncMaterialsFromReceipts({ emitMutation: true });
+    const matSync = this.syncMaterialsFromReceipts({
+      emitMutation: true,
+      onlyInbounds: stampedRcps,
+      markCleanIfPrevClean: wasMatSyncClean
+    });
 
     notifySubscribers();
     emitLocalMutation('inbound', mergedIn.touchedCodes);
@@ -2792,6 +2878,7 @@ export const StorageService = {
 
     const oldRcp = inbounds[idx];
     const now = Date.now();
+    const wasMatSyncClean = materialsSyncDoneReceiptSig === getReceiptDataSig();
     const oldCodeKey = normKey(oldRcp.receiptCode || oldRcp.id);
     const newCodeKey = normKey(updated.receiptCode || updated.id);
     const isCodeChanged = Boolean(oldCodeKey && newCodeKey && oldCodeKey !== newCodeKey);
@@ -2825,7 +2912,11 @@ export const StorageService = {
     inbounds[idx] = savedReceipt;
     this.saveInboundReceipts(inbounds);
 
-    const matSync = this.syncMaterialsFromReceipts({ emitMutation: true });
+    const matSync = this.syncMaterialsFromReceipts({
+      emitMutation: true,
+      onlyInbounds: [savedReceipt],
+      markCleanIfPrevClean: wasMatSyncClean
+    });
 
     if (isCodeChanged) {
       notifySubscribers();
@@ -2896,6 +2987,10 @@ export const StorageService = {
   // OUTBOUND RECEIPTS
   getOutboundReceipts(): OutboundReceipt[] {
     this.ensureInitialized();
+    const verKey = `${outboundDataVersion}:${tombstoneVersion}`;
+    if (cachedOutboundVersionKey === verKey) {
+      return cachedOutboundReceipts;
+    }
     const outbounds = getItem<OutboundReceipt[]>(STORAGE_KEYS.OUTBOUND, []);
     let repaired = false;
     const normalized = outbounds.map((o) => {
@@ -2916,10 +3011,15 @@ export const StorageService = {
       this.saveOutboundReceipts(normalized);
     }
     const tombstones = this.getTombstones();
-    if (Object.keys(tombstones.outbound).length === 0) return normalized;
-    return normalized.filter(
-      (o) => !isRecordDeleted(tombstones.outbound, [o.id, normKey(o.issueCode), o.issueCode], o.updatedAt)
-    );
+    const result =
+      Object.keys(tombstones.outbound).length === 0
+        ? normalized
+        : normalized.filter(
+            (o) => !isRecordDeleted(tombstones.outbound, [o.id, normKey(o.issueCode), o.issueCode], o.updatedAt)
+          );
+    cachedOutboundReceipts = result;
+    cachedOutboundVersionKey = `${outboundDataVersion}:${tombstoneVersion}`;
+    return result;
   },
 
   saveOutboundReceipts(outbounds: OutboundReceipt[]): void {
@@ -2934,13 +3034,18 @@ export const StorageService = {
     if (rcps.length === 0) return { addedCount: 0, newMaterialsCount: 0 };
 
     const now = Date.now();
+    const wasMatSyncClean = materialsSyncDoneReceiptSig === getReceiptDataSig();
     const stampedRcps = rcps.map((r) => ({ ...r, updatedAt: now }));
     const tombstones = this.getTombstones();
     const existingOutbounds = this.getOutboundReceipts();
     const mergedOut = mergeOutboundReceiptsAdditive(existingOutbounds, stampedRcps, tombstones.outbound);
     this.saveOutboundReceipts(mergedOut.list);
 
-    const matSync = this.syncMaterialsFromReceipts({ emitMutation: true });
+    const matSync = this.syncMaterialsFromReceipts({
+      emitMutation: true,
+      onlyOutbounds: stampedRcps,
+      markCleanIfPrevClean: wasMatSyncClean
+    });
 
     notifySubscribers();
     emitLocalMutation('outbound', mergedOut.touchedCodes);
@@ -2959,6 +3064,7 @@ export const StorageService = {
 
     const oldRcp = outbounds[idx];
     const now = Date.now();
+    const wasMatSyncClean = materialsSyncDoneReceiptSig === getReceiptDataSig();
     const oldCodeKey = normKey(oldRcp.issueCode || oldRcp.id);
     const newCodeKey = normKey(updated.issueCode || updated.id);
     const isCodeChanged = Boolean(oldCodeKey && newCodeKey && oldCodeKey !== newCodeKey);
@@ -2990,7 +3096,11 @@ export const StorageService = {
     outbounds[idx] = savedReceipt;
     this.saveOutboundReceipts(outbounds);
 
-    const matSync = this.syncMaterialsFromReceipts({ emitMutation: true });
+    const matSync = this.syncMaterialsFromReceipts({
+      emitMutation: true,
+      onlyOutbounds: [savedReceipt],
+      markCleanIfPrevClean: wasMatSyncClean
+    });
 
     if (isCodeChanged) {
       notifySubscribers();
@@ -3599,12 +3709,21 @@ export const StorageService = {
   // ==========================================================================
   getOsdReceipts(): OsdReceipt[] {
     this.ensureInitialized();
+    const verKey = `${osdDataVersion}:${tombstoneVersion}`;
+    if (cachedOsdVersionKey === verKey) {
+      return cachedOsdReceipts;
+    }
     const list = getItem<OsdReceipt[]>(STORAGE_KEYS.OSD, []);
     const tombstones = this.getTombstones();
-    if (!tombstones.osd || Object.keys(tombstones.osd).length === 0) return list;
-    return list.filter(
-      (r) => !isRecordDeleted(tombstones.osd!, [r.id, normKey(r.osdCode), r.osdCode], r.updatedAt)
-    );
+    const result =
+      !tombstones.osd || Object.keys(tombstones.osd).length === 0
+        ? list
+        : list.filter(
+            (r) => !isRecordDeleted(tombstones.osd!, [r.id, normKey(r.osdCode), r.osdCode], r.updatedAt)
+          );
+    cachedOsdReceipts = result;
+    cachedOsdVersionKey = verKey;
+    return result;
   },
 
   saveOsdReceipts(receipts: OsdReceipt[]): void {
@@ -3816,6 +3935,18 @@ export const StorageService = {
   // Reset về dữ liệu gốc (cả IndexedDB và localStorage)
   async resetToDefault(): Promise<void> {
     memoryCache.clear();
+    tombstoneVersion++;
+    inboundDataVersion++;
+    outboundDataVersion++;
+    materialsDataVersion++;
+    warehousesDataVersion++;
+    osdDataVersion++;
+    materialsSyncDoneReceiptSig = '';
+    cachedInboundVersionKey = '';
+    cachedOutboundVersionKey = '';
+    cachedMaterialsVersionKey = '';
+    cachedWarehousesVersionKey = '';
+    cachedOsdVersionKey = '';
     await idbClear();
     try {
       localStorage.removeItem(SEED_FLAG_KEY);

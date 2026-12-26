@@ -110,7 +110,7 @@ export const MaterialCatalog: React.FC<MaterialCatalogProps> = ({ quickSearchSig
   };
 
   useEffect(() => {
-    StorageService.syncMaterialsFromReceipts({ emitMutation: false });
+    StorageService.syncMaterialsFromReceipts({ emitMutation: false, onlyIfDirty: true });
     loadMaterials();
     return StorageService.subscribe(loadMaterials);
   }, []);

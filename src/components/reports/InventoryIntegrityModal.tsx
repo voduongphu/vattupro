@@ -112,12 +112,21 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
     currentUser?.role === 'staff';
 
   // Scoped per-warehouse stock records & raw vouchers
-  const { perWarehouseRecords, scopedInbounds, scopedOutbounds, integrityReport } = useMemo(() => {
+  const {
+    perWarehouseRecords,
+    scopedInbounds,
+    scopedOutbounds,
+    allInboundCodes,
+    allOutboundCodes,
+    integrityReport
+  } = useMemo(() => {
     if (!isOpen) {
       return {
         perWarehouseRecords: [] as InventoryStockRecord[],
         scopedInbounds: [],
         scopedOutbounds: [],
+        allInboundCodes: [] as string[],
+        allOutboundCodes: [] as string[],
         integrityReport: analyzeInventoryIntegrity([], [], [])
       };
     }
@@ -139,18 +148,18 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
       return true;
     };
 
-    const inbounds = StorageService.getInboundReceipts().filter((r) =>
-      filterByScope(r.warehouseId)
-    );
-    const outbounds = StorageService.getOutboundReceipts().filter((r) =>
-      filterByScope(r.warehouseId)
-    );
+    const rawInbounds = StorageService.getInboundReceipts();
+    const rawOutbounds = StorageService.getOutboundReceipts();
+    const inbounds = rawInbounds.filter((r) => filterByScope(r.warehouseId));
+    const outbounds = rawOutbounds.filter((r) => filterByScope(r.warehouseId));
 
     const report = analyzeInventoryIntegrity(records, inbounds, outbounds);
     return {
       perWarehouseRecords: records,
       scopedInbounds: inbounds,
       scopedOutbounds: outbounds,
+      allInboundCodes: rawInbounds.map((r) => r.receiptCode),
+      allOutboundCodes: rawOutbounds.map((r) => r.issueCode),
       integrityReport: report
     };
   }, [isOpen, allowedWarehouseIds, selectedWarehouseId, syncTick]);
@@ -363,19 +372,26 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
       }
     });
 
-    const allInbounds = StorageService.getInboundReceipts();
-    const allOutbounds = StorageService.getOutboundReceipts();
-
     return buildReconciliationVouchers({
       targets,
-      existingInboundCodes: allInbounds.map((r) => r.receiptCode),
-      existingOutboundCodes: allOutbounds.map((r) => r.issueCode),
+      existingInboundCodes: allInboundCodes,
+      existingOutboundCodes: allOutboundCodes,
       reason: adjustmentReason,
       actorUserCode: getCurrentUserIdentifier(currentUser) || 'system',
       actorFullName: currentUser?.fullName || currentUser?.username || 'Hệ thống',
       adjustmentDate
     });
-  }, [selectedIds, recordMap, drafts, issueMap, adjustmentReason, currentUser, adjustmentDate]);
+  }, [
+    selectedIds,
+    recordMap,
+    drafts,
+    issueMap,
+    allInboundCodes,
+    allOutboundCodes,
+    adjustmentReason,
+    currentUser,
+    adjustmentDate
+  ]);
 
   const handleToggleSelect = (id: string) => {
     setShowConfirmPanel(false);
@@ -394,6 +410,9 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
   const allVisibleSelected =
     pagedRows.length > 0 && pagedRows.every((r) => selectedIds.has(r.record.id));
 
+  const allFilteredSelected =
+    filteredRows.length > 0 && filteredRows.every((r) => selectedIds.has(r.record.id));
+
   const handleToggleSelectVisible = () => {
     setShowConfirmPanel(false);
     setSelectedIds((prev) => {
@@ -403,6 +422,26 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
         userClearedSelectionRef.current = true;
       } else {
         pagedRows.forEach((r) => next.add(r.record.id));
+      }
+      return next;
+    });
+  };
+
+  const handleToggleSelectAllFiltered = () => {
+    if (!canReconcile || filteredRows.length === 0) return;
+    setShowConfirmPanel(false);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        for (let i = 0; i < filteredRows.length; i++) {
+          next.delete(filteredRows[i].record.id);
+        }
+        userClearedSelectionRef.current = true;
+      } else {
+        for (let i = 0; i < filteredRows.length; i++) {
+          next.add(filteredRows[i].record.id);
+        }
+        userClearedSelectionRef.current = false;
       }
       return next;
     });
@@ -977,6 +1016,25 @@ export const InventoryIntegrityModal: React.FC<InventoryIntegrityModalProps> = (
                   />
                   <Search className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                 </div>
+
+                {canReconcile && filteredRows.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleToggleSelectAllFiltered}
+                    className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer shrink-0 ${
+                      allFilteredSelected
+                        ? 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
+                        : 'bg-blue-50 hover:bg-blue-100 text-blue-700 border-blue-200'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>
+                      {allFilteredSelected
+                        ? `Bỏ chọn tất cả (${filteredRows.length.toLocaleString('vi-VN')})`
+                        : `Chọn tất cả (${filteredRows.length.toLocaleString('vi-VN')})`}
+                    </span>
+                  </button>
+                )}
 
                 {canReconcile && integrityReport.negativeQtyIssues.length > 0 && (
                   <button

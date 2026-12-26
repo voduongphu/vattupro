@@ -731,9 +731,12 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     []
   );
 
+  const isClosingAfterSaveRef = useRef(false);
+
   // Đồng bộ dữ liệu tham chiếu khi modal đang mở
   useEffect(() => {
     if (!isOpen) {
+      isClosingAfterSaveRef.current = false;
       autoCodedRowIdsRef.current.clear();
       closePackageDropdown();
       setIsQuickStockOpen(false);
@@ -746,7 +749,9 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       return;
     }
 
+    isClosingAfterSaveRef.current = false;
     const syncLists = () => {
+      if (isClosingAfterSaveRef.current) return;
       const whList = StorageService.getWarehouses();
       const allowedWhIds = isAdmin
         ? undefined
@@ -2236,13 +2241,19 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       });
     }
 
-    const usedMaterialCodes = collectUsedMaterialCodeKeys({
-      materials: StorageService.getMaterials(),
-      inbounds: StorageService.getInboundReceipts(),
-      outbounds: latestReceipts,
-      osd: StorageService.getOsdReceipts(),
-      extraCodes: workingFormItems.map((it) => it.materialCode)
-    });
+    let cachedUsedMaterialCodes: Set<string> | null = null;
+    const getUsedMaterialCodes = () => {
+      if (!cachedUsedMaterialCodes) {
+        cachedUsedMaterialCodes = collectUsedMaterialCodeKeys({
+          materials: StorageService.getMaterials(),
+          inbounds: StorageService.getInboundReceipts(),
+          outbounds: latestReceipts,
+          osd: StorageService.getOsdReceipts(),
+          extraCodes: workingFormItems.map((it) => it.materialCode)
+        });
+      }
+      return cachedUsedMaterialCodes;
+    };
     const headerCat = effCategory.trim();
     const normalizedItems: OutboundItemDetail[] = workingFormItems.map((it) => {
       const batch = cleanMaterialText(it.batchCode);
@@ -2261,7 +2272,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
         ...it,
         materialCode: rawMatCode
           ? rawMatCode
-          : generateUniqueMaterialCode(usedMaterialCodes, cleanedName, {
+          : generateUniqueMaterialCode(getUsedMaterialCodes(), cleanedName, {
               warehouse: wh,
               category: (it.category || '').trim() || headerCat
             }),
@@ -2308,14 +2319,15 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
         lastEditedAt: new Date().toISOString()
       };
 
+      isClosingAfterSaveRef.current = true;
       StorageService.updateOutboundReceipt(editingReceipt.id, updatedReceipt);
       clearDirtyBaselines();
+      const afterSaveReceipts = StorageService.getOutboundReceipts();
+      const targetCodeKey = normKey(trimmedCode);
       const refreshed =
-        StorageService.getOutboundReceipts().find((r) => r.id === editingReceipt.id) ||
-        StorageService.getOutboundReceipts().find(
-          (r) => normKey(r.issueCode) === normKey(trimmedCode)
-        ) ||
-        updatedReceipt;
+        afterSaveReceipts.find(
+          (r) => r.id === editingReceipt.id || normKey(r.issueCode) === targetCodeKey
+        ) || updatedReceipt;
       onToast?.(`Đã cập nhật phiếu xuất kho "${trimmedCode}" thành công!`, 'success');
       onSaved?.(refreshed, 'edit');
       onClose();
@@ -2345,6 +2357,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
       createdBy: actorUserCode
     };
 
+    isClosingAfterSaveRef.current = true;
     StorageService.addOutboundReceipt(newReceipt);
     clearDirtyBaselines();
     onToast?.(`Đã lập phiếu xuất kho "${trimmedCode}" thành công!`, 'success');
