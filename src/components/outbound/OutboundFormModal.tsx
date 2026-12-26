@@ -787,8 +787,8 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
     };
   }, [isQuickStockOpen]);
 
-  // Khởi tạo toàn bộ trường form mỗi khi mở modal lập mới hoặc sửa phiếu
-  useEffect(() => {
+  // Khởi tạo toàn bộ trường form trước khi trình duyệt paint để tránh nháy/giãn khung hộp thoại
+  useLayoutEffect(() => {
     if (!isOpen) return;
 
     const currentReceipts = StorageService.getOutboundReceipts();
@@ -2554,7 +2554,7 @@ export const OutboundFormModal: React.FC<OutboundFormModalProps> = ({
           onClose={closeFormModalImmediately}
           onSave={triggerFormSubmit}
         />
-        <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-[96vw] 2xl:max-w-[1760px] max-h-[94dvh] flex flex-col overflow-hidden animate-in zoom-in-95">
+        <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-[96vw] 2xl:max-w-[1760px] h-[94dvh] flex flex-col overflow-hidden">
           <div className="flex items-center justify-between p-4 sm:p-5 border-b border-slate-100 bg-slate-50 gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <div
